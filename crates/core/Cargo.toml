@@ -1,0 +1,19 @@
+[package]
+name = "suite-core"
+description = "Catalog, versions and checksums for App Suite Launcher. No I/O, no UI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+semver.workspace = true
+ed25519-dalek.workspace = true
+sha2.workspace = true
+base64.workspace = true
+hex.workspace = true
+
+[lints]
+workspace = true

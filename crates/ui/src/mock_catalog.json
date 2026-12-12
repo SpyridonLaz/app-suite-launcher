@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "apps": [
+    { "id": "agentic-git-manager", "name": "Agentic Git Manager", "tagline": "Git for every workspace project", "repo": "your-github/agentic-git-manager", "publisher": "You", "color": "#F5A524", "exe": "AgenticGitManager.exe" },
+    { "id": "mementozoe", "name": "MementoZoe", "tagline": "Life calendar and knowledge base", "repo": "your-github/mementozoe", "publisher": "You", "color": "#F2D13A", "exe": "MementoZoe.exe" },
+    { "id": "image-video-producer", "name": "Image Video Producer", "tagline": "Shorts, reels, posters and SVG", "repo": "your-github/image-video-producer", "publisher": "You", "color": "#EF4C8B", "exe": "ImageVideoProducer.exe" },
+    { "id": "deployment-manager", "name": "Deployment Manager", "tagline": "Ship projects to their hosts", "repo": "your-github/deployment-manager", "publisher": "You", "color": "#3DDC97", "exe": "DeploymentManager.exe" },
+    { "id": "file-organization", "name": "File Organization", "tagline": "Sort and tidy folders", "repo": "your-github/file-organization", "publisher": "You", "color": "#6C8CFF", "exe": "FileOrganization.exe" },
+    { "id": "aircrack-gui", "name": "Aircrack GUI", "tagline": "Wi-Fi audit front end", "repo": "your-github/aircrack-gui", "publisher": "You", "color": "#FF7A3D", "exe": "AircrackGui.exe" },
+    { "id": "candy-snatcher", "name": "Candy Snatcher", "tagline": "Arcade game", "repo": "your-github/candy-snatcher", "publisher": "You", "color": "#3CC8E6", "exe": "CandySnatcher.exe" },
+    { "id": "gym-tracker", "name": "Gym", "tagline": "Training log", "repo": "your-github/gym", "publisher": "You", "color": "#A07CFF", "exe": "Gym.exe" }
+  ]
+}

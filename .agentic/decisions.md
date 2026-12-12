@@ -1,0 +1,45 @@
+# Decisions
+
+Never re-propose a rejected or superseded idea without new information.
+
+## Open (ask the user; recommendation in brackets)
+| Question | Options |
+|---|---|
+| Device-flow app type for private repos | **[GitHub App with device flow, read-only Contents permission, installed on the chosen repos — narrow access]** · OAuth App (`repo` scope = full read/write on all private repos) |
+| Code signing of launcher (and apps) | **[Defer while private; before going public use Azure Trusted Signing or an OV certificate]** · never sign (SmartScreen warnings) |
+| Catalog schema 1 (`docs/app-contract.md` §3) | **[Keep as is; review when the first two real apps are packaged]** |
+| Product name / wordmark (folder is `app-suite-launcher`) | **[Pick before the first public release]** · keep "App Suite Launcher" |
+| Which apps go in the first catalog | list the user's AI-built apps and their repos |
+| UI languages | **[English first; strings in one table so Greek can be added]** · English + Greek from v1 |
+| 3-month success target | **[Own apps install + update from private repos on the user's PCs]** |
+| Default view | **[List view (as in the screenshot), grid toggle]** · grid first |
+
+## Standing
+| Date | Decision | Why |
+|---|---|---|
+| 2026-12-12 | Launcher + installer/updater (not a bare quick-launcher) | User choice |
+| 2026-12-12 | Windows only; apps are packaged exes | User choice |
+| 2026-12-12 | Rust + egui, written from scratch; craft-launcher used only as reference | User choice after seeing craft-launcher is pure Rust/egui (replaces the earlier Tauri pick) |
+| 2026-12-12 | Each app publishes to its own GitHub Releases | User choice |
+| 2026-12-12 | Catalog file lives in the launcher's own repo | User choice ("catalog file inside the same repo", read as the launcher repo) |
+| 2026-12-12 | Catalog is Ed25519-signed; key in an Actions secret | User choice (as ArtCraft) |
+| 2026-12-12 | Repos private now; public users later | User choice |
+| 2026-12-12 | GitHub device-flow sign-in, token in Windows Credential Manager | User choice |
+| 2026-12-12 | Portable `.zip` + `SHA256SUMS.txt`, installed per user under `%LOCALAPPDATA%` | User choice |
+| 2026-12-12 | Features: install, auto-update, uninstall, release notes, launcher self-update | User choice |
+| 2026-12-12 | Dark UI modelled on the ArtCraft screenshot (list + grid) | User choice |
+| 2026-12-12 | One folder, one git repo | User choice |
+| 2026-12-12 | Toolchain: rustup (MSVC) + VS 2022 Build Tools | User choice |
+| 2026-12-12 | Apps are onboarded with the workspace skill `/launcher-ready`, origin-agnostic (Claude, ChatGPT/Codex, by hand); skill also linked for Codex | User request |
+| 2026-12-12 | `docs/app-contract.md` is the single definition of what an app must publish; the skill reads it, the core crate enforces it | One fact, one place |
+| 2026-12-12 | Invalid catalog rows are skipped, not fatal; a catalog with no valid rows is rejected; `SHA256SUMS.txt` with any malformed line is rejected whole | Same as craft-launcher; one bad entry shouldn't hide the library, a half-read checksum file mustn't be trusted |
+| 2026-12-12 | Catalog public key format: 32 raw bytes as hex (not SPKI PEM) | Simpler; key rotation still needs a launcher release |
+| 2026-12-12 | ⋯ menu mirrors ArtCraft Launcher's (items, order, separators) | User showed the ArtCraft menu as the target |
+| 2026-12-12 | Pinned/hidden apps and launch arguments are per-user UI state (eframe storage), not catalog data | They are the user's choices, not the publisher's |
+| 2026-12-12 | Catalog gets optional `website` (`https://` only, opened in the browser, never fetched) | Needed for ⋯ → Website |
+
+## Superseded
+| Was | Replaced by |
+|---|---|
+| Tauri (Rust) | Rust + egui (2026-12-12) |
+| Exes on a dedicated branch | Per-app GitHub Releases (2026-12-12) |

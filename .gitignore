@@ -1,0 +1,9 @@
+/target/
+**/*.rs.bk
+*.pdb
+
+# Never commit signing keys or tokens
+*.key
+*.pem.private
+.env
+/dist-tmp/

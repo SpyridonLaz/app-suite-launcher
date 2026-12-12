@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "apps": [
+    {
+      "id": "gitgoing",
+      "name": "GitGoing",
+      "tagline": "JetBrains-style git manager for your Projects workspace",
+      "repo": "SpyridonLaz/gitgoing",
+      "publisher": "SpyridonLaz",
+      "color": "#3B82F6",
+      "exe": "GitGoing.exe"
+    }
+  ]
+}
