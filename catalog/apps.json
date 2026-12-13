@@ -9,6 +9,17 @@
       "publisher": "SpyridonLaz",
       "color": "#3B82F6",
       "exe": "GitGoing.exe"
+    },
+    {
+      "id": "bitburrow",
+      "name": "BitBurrow",
+      "tagline": "Organize files into virtual collections and verify your backups.",
+      "description": "BitBurrow is a local, one-way backup tool for Windows. It scans source folders, copies new and changed files to an external drive or folder under .bitburrow\\Backup, and verifies every copy with SHA-256. Originals are never deleted, and deleted sources and older versions are kept. Files are sorted into categories (Images, Videos, Documents, Software, Generic), with on-device media classification, and uncertain items, scans, IDs, contracts and duplicates are held for review. A local SQLite catalog lets you search by date, path, filename and tag, browse a photo/video timeline, build virtual collections and see storage analytics. Nothing leaves your computer.",
+      "repo": "SpyridonLaz/bitburrow",
+      "publisher": "SpyridonLaz",
+      "color": "#006F61",
+      "exe": "bitburrow.exe",
+      "icon": "catalog/icons/bitburrow.png"
     }
   ]
 }
