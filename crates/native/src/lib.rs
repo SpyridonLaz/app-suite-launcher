@@ -9,6 +9,7 @@ pub mod github;
 pub mod install;
 pub mod launch;
 pub mod paths;
+pub mod self_update;
 pub mod state;
 
 pub use backend::{Backend, Command, Event, ReleaseInfo, RepoProblem, Stage};

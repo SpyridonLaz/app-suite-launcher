@@ -19,7 +19,7 @@ use crate::model::{LibraryPrefs, Row};
 use crate::queue::{Cancelled, InstallQueue};
 
 const STORAGE_KEY: &str = "app-suite-launcher.ui";
-const LAUNCHER_RELEASES: &str = "https://github.com/SpyridonLaz/app-suite-launcher/releases/latest";
+pub(crate) const LAUNCHER_RELEASES: &str = "https://github.com/SpyridonLaz/app-suite-launcher/releases/latest";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ViewMode {
@@ -56,7 +56,10 @@ pub(crate) enum Action {
     TogglePin(String),
     ToggleHidden(String),
     Refresh,
+    /// Download the newer launcher and swap it in for the next start.
     LauncherUpdate,
+    /// Start the updated launcher and close this one.
+    RestartLauncher,
     SignIn,
     CancelSignIn,
     SignOut,
@@ -76,15 +79,29 @@ pub(crate) enum Dialog {
 pub(crate) enum Account {
     SignedOut,
     /// Waiting for the user to enter `code` at `uri`.
-    Pending { code: String, uri: String },
+    Pending {
+        code: String,
+        uri: String,
+    },
     SignedIn(String),
 }
 
-/// A newer launcher release.
+/// A newer launcher release, and how far updating to it got.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LauncherUpdate {
     pub version: Version,
     pub notes: String,
+    pub state: UpdateState,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum UpdateState {
+    Available,
+    /// 0.0..=1.0 over download, check and unpack.
+    Working(f32),
+    /// Swapped in; runs from the next start. The path is the exe to start for "Restart now".
+    Ready(std::path::PathBuf),
+    Failed(String),
 }
 
 pub struct LauncherApp {
@@ -109,6 +126,10 @@ impl LauncherApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply(&cc.egui_ctx);
         let persisted: Persisted = cc.storage.and_then(|s| eframe::get_value(s, STORAGE_KEY)).unwrap_or_default();
+        // Leftovers of an earlier self-update (`.old`, `.new` next to the exe).
+        if let Ok(exe) = std::env::current_exe() {
+            suite_native::self_update::cleanup(&exe);
+        }
         let paths = Paths::from_env().unwrap_or_else(|| Paths::at(std::env::temp_dir().join("AppSuite")));
         let ctx = cc.egui_ctx.clone();
         let (backend, events) = Backend::start(paths, move || ctx.request_repaint());
@@ -127,6 +148,25 @@ impl LauncherApp {
             dialog: None,
             status_line: "Loading the app list…".to_owned(),
             loading: true,
+        }
+    }
+
+    /// An app install is queued or running (closing the window would kill it).
+    pub(crate) fn queue_busy(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
+    /// Starts the swapped-in exe, then closes this window. If it can't start, this one stays open.
+    fn restart(&mut self, ctx: &egui::Context) {
+        if self.queue_busy() {
+            return;
+        }
+        let Some(UpdateState::Ready(exe)) = self.launcher_update.as_ref().map(|u| &u.state) else { return };
+        match std::process::Command::new(exe).spawn() {
+            Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => {
+                self.status_line = format!("Couldn't restart ({e}). The update starts next time you open the launcher.")
+            }
         }
     }
 
@@ -246,10 +286,15 @@ impl LauncherApp {
                 self.status_line = "Checking for updates…".to_owned();
                 self.backend.send(Command::Refresh);
             }
-            // The release page is opened in `ui()`; replacing the running exe in place comes later.
             Action::LauncherUpdate => {
-                self.status_line = "Opened the launcher's latest release — download it to update.".to_owned();
+                if let Some(update) = &mut self.launcher_update {
+                    update.state = UpdateState::Working(0.0);
+                    self.status_line = format!("Downloading App Suite Launcher {}…", update.version);
+                    self.backend.send(Command::UpdateLauncher);
+                }
             }
+            // Handled in `ui()`, which can close the window.
+            Action::RestartLauncher => {}
             Action::SignIn => {
                 self.status_line = "Starting GitHub sign-in…".to_owned();
                 self.backend.send(Command::SignIn);
@@ -278,14 +323,36 @@ impl LauncherApp {
                     row.set_releases(result);
                 }
             }
-            Event::LauncherUpdate { version, notes } => self.launcher_update = Some(LauncherUpdate { version, notes }),
+            Event::LauncherUpdate { version, notes } => {
+                // A refresh mid-update (or after it) mustn't reset the banner.
+                let busy = matches!(
+                    self.launcher_update.as_ref().map(|u| &u.state),
+                    Some(UpdateState::Working(_) | UpdateState::Ready(_))
+                );
+                if !busy {
+                    self.launcher_update = Some(LauncherUpdate { version, notes, state: UpdateState::Available });
+                }
+            }
+            Event::LauncherUpdateProgress { stage, fraction } => {
+                if let Some(update) = &mut self.launcher_update {
+                    update.state = UpdateState::Working(overall_progress(stage, fraction));
+                }
+            }
+            Event::LauncherUpdateReady { version, exe } => {
+                self.status_line =
+                    format!("App Suite Launcher {version} is installed. It starts next time, or restart now.");
+                if let Some(update) = &mut self.launcher_update {
+                    update.state = UpdateState::Ready(exe);
+                }
+            }
+            Event::LauncherUpdateFailed(error) => {
+                self.status_line = format!("Launcher update failed: {error}");
+                if let Some(update) = &mut self.launcher_update {
+                    update.state = UpdateState::Failed(error);
+                }
+            }
             Event::Progress { id, stage, fraction } => {
-                let overall = match stage {
-                    Stage::Downloading => fraction * 0.85,
-                    Stage::Verifying => 0.85,
-                    Stage::Extracting => 0.88 + fraction * 0.12,
-                };
-                self.queue.progress(&mut self.rows, &id, overall);
+                self.queue.progress(&mut self.rows, &id, overall_progress(stage, fraction));
             }
             Event::Installed { id, version } => {
                 if let Some(row) = self.rows.iter_mut().find(|r| r.app.id == id) {
@@ -377,7 +444,7 @@ impl eframe::App for LauncherApp {
         for action in actions {
             match &action {
                 Action::OpenUrl(url) => urls.push(url.clone()),
-                Action::LauncherUpdate => urls.push(LAUNCHER_RELEASES.to_owned()),
+                Action::RestartLauncher => self.restart(ui.ctx()),
                 _ => {}
             }
             self.handle(action);
@@ -389,5 +456,14 @@ impl eframe::App for LauncherApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, STORAGE_KEY, &Persisted { view: self.view, prefs: self.prefs.clone() });
+    }
+}
+
+/// One bar over download (85%), check and unpack.
+fn overall_progress(stage: Stage, fraction: f32) -> f32 {
+    match stage {
+        Stage::Downloading => fraction * 0.85,
+        Stage::Verifying => 0.85,
+        Stage::Extracting => 0.88 + fraction * 0.12,
     }
 }

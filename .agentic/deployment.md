@@ -2,7 +2,9 @@
 
 ## Launcher → GitHub Releases of the launcher repo (not set up)
 Plan:
-1. Tag `vX.Y.Z` → Actions builds `app-suite-launcher-X.Y.Z-win-x64.zip` + `SHA256SUMS.txt` → Release.
+1. Tag `vX.Y.Z` → Actions builds `app-suite-launcher-X.Y.Z-win-x64-setup.exe` (per-user installer, `installer/launcher.iss`) + the portable `app-suite-launcher-X.Y.Z-win-x64.zip` + `SHA256SUMS.txt` (both) → Release.
+   - Installer: no admin; exe in `%LOCALAPPDATA%\Programs\App Suite Launcher\`, Start-menu shortcut, optional desktop shortcut, entry in Installed apps. Data stays in `%LOCALAPPDATA%\AppSuite\`; uninstall asks before deleting it (silent uninstall keeps it). Never change the `AppId` GUID in the `.iss`.
+   - Icon: `assets/icon/launcher.ico`, drawn by `python assets/icon/make_icon.py` (no dependencies); embedded in the exe by `apps/launcher/build.rs`, window icon from `icon-64.rgba`.
 2. Catalog change → Actions signs `catalog/apps.json` → commits `apps.json.sig`.
 3. The installed launcher finds the new Release and offers "Update and restart".
 

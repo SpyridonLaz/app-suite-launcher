@@ -9,7 +9,7 @@ use egui::{
 use crate::icons::{self, Icon};
 use crate::model::{Job, LibraryPrefs, Row, Status, display_order, updatable_count};
 use crate::theme::{self, caps, mono};
-use crate::{Account, Action, Dialog, LauncherApp, ViewMode};
+use crate::{Account, Action, Dialog, LauncherApp, UpdateState, ViewMode};
 
 const ROW_HEIGHT: f32 = 80.0;
 const ICON_SIZE: f32 = 44.0;
@@ -95,7 +95,9 @@ fn account(ui: &mut Ui, account: &Account, actions: &mut Vec<Action>) {
             if ui.add(Button::new(caps("Cancel", 11.0)).fill(Color32::TRANSPARENT)).clicked() {
                 actions.push(Action::CancelSignIn);
             }
-            if ui.add(Button::new(caps("Open page", 11.0)).fill(Color32::TRANSPARENT)).clicked() && uri.starts_with("https://github.com/") {
+            if ui.add(Button::new(caps("Open page", 11.0)).fill(Color32::TRANSPARENT)).clicked()
+                && uri.starts_with("https://github.com/")
+            {
                 actions.push(Action::OpenUrl(uri.clone()));
             }
             ui.label(mono(code.clone(), 15.0).color(theme::ACCENT));
@@ -112,7 +114,8 @@ fn account(ui: &mut Ui, account: &Account, actions: &mut Vec<Action>) {
 }
 
 fn banner(root: &mut Ui, app: &mut LauncherApp, actions: &mut Vec<Action>) {
-    let version = app.launcher_update.as_ref().map(|u| u.version.to_string()).unwrap_or_default();
+    let Some(update) = app.launcher_update.clone() else { return };
+    let version = update.version.to_string();
     egui::Panel::top("banner")
         .frame(
             Frame::new()
@@ -124,13 +127,46 @@ fn banner(root: &mut Ui, app: &mut LauncherApp, actions: &mut Vec<Action>) {
         .show(root, |ui| {
             ui.horizontal(|ui| {
                 chip(ui, "Update", theme::ACCENT, Color32::WHITE);
-                ui.label(RichText::new(format!("App Suite Launcher {version} is available.")).size(15.0));
+                let text = match &update.state {
+                    UpdateState::Available => format!("App Suite Launcher {version} is available."),
+                    UpdateState::Working(f) => format!("Updating to {version}… {:.0}%", f * 100.0),
+                    UpdateState::Ready(_) => {
+                        format!("{version} is installed. It starts next time you open the launcher.")
+                    }
+                    UpdateState::Failed(_) => format!("Couldn't update to {version}."),
+                };
+                ui.label(RichText::new(text).size(15.0));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if icons::button(ui, Icon::Close, 32.0, false, false).on_hover_text("Dismiss").clicked() {
+                    // Once working or ready there's nothing to dismiss: the swap is under way or done.
+                    let settled = matches!(update.state, UpdateState::Working(_) | UpdateState::Ready(_));
+                    if !settled && icons::button(ui, Icon::Close, 32.0, false, false).on_hover_text("Dismiss").clicked()
+                    {
                         app.launcher_update = None;
                     }
-                    if solid_button(ui, "Download update", 0.0).clicked() {
-                        actions.push(Action::LauncherUpdate);
+                    match &update.state {
+                        UpdateState::Available => {
+                            if solid_button(ui, "Update", 0.0).clicked() {
+                                actions.push(Action::LauncherUpdate);
+                            }
+                        }
+                        UpdateState::Working(f) => {
+                            ui.add(egui::ProgressBar::new(*f).desired_width(160.0));
+                        }
+                        UpdateState::Ready(_) => {
+                            let busy = app.queue_busy();
+                            let restart = ui.add_enabled_ui(!busy, |ui| solid_button(ui, "Restart now", 0.0)).inner;
+                            if restart.on_disabled_hover_text("Wait for the running install to finish").clicked() {
+                                actions.push(Action::RestartLauncher);
+                            }
+                        }
+                        UpdateState::Failed(error) => {
+                            if solid_button(ui, "Try again", 0.0).on_hover_text(error.as_str()).clicked() {
+                                actions.push(Action::LauncherUpdate);
+                            }
+                            if outline_button(ui, "Release page", 0.0).clicked() {
+                                actions.push(Action::OpenUrl(crate::LAUNCHER_RELEASES.to_owned()));
+                            }
+                        }
                     }
                     let (arrow_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                     icons::paint(ui, Icon::ArrowUpRight, arrow_rect, 10.0, theme::TEXT_MUTED);
@@ -540,7 +576,9 @@ fn dialogs(ctx: &egui::Context, app: &mut LauncherApp, actions: &mut Vec<Action>
                                 let enabled = idle && release.installable;
                                 let button = ui
                                     .add_enabled(enabled, Button::new(caps("Install", 11.0)).min_size(vec2(80.0, 28.0)))
-                                    .on_disabled_hover_text("This release has no package for this app, or no SHA256SUMS.txt.");
+                                    .on_disabled_hover_text(
+                                        "This release has no package for this app, or no SHA256SUMS.txt.",
+                                    );
                                 if button.clicked() {
                                     actions.push(Action::QueueVersion(id.clone(), release.version.clone()));
                                     chosen = true;

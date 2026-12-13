@@ -3,6 +3,7 @@
 Newest first. One line per change.
 
 ## 2026-12-13
+- v0.3.0: per-user Inno Setup installer (`installer/launcher.iss`, built in `release.yml`), F monogram icon (`assets/icon/make_icon.py`, embedded via `build.rs`, window icon), launcher self-update in place (`crates/native/src/self_update.rs`: verified zip → rename running exe to `.old` → swap; banner Update / Restart now). Tests: 14 icon, 39 self-update (release), 315 workspace. Two skeptic passes; open: V-3 trust model (decisions.md).
 - Mock data removed. New `crates/native`: signed catalog (network → cache → bundled), GitHub Releases with ETag cache, download → SHA-256 verify → path-checked zip extract → atomic swap → `state.json`, open / show in Explorer / uninstall, optional device-flow sign-in (token in Credential Manager). UI install queue drives the backend. Catalog signing key generated (`crates/core/assets/catalog.pub`), `apps/catalog-sign`, workflows `sign-catalog.yml` + `release.yml`. Repo made public.
 - Fixed skeptic findings: packaging script (ASCII names, strict SemVer, exe casing, zip-vs-source check), workflow tag via `env:`, version compare ignores `+build`, `tagline: null` accepted, Open/Uninstall blocked during a job. 143 Rust tests + 30 packaging smoke cases.
 

@@ -24,7 +24,7 @@ The user, on their own Windows PCs, now. Public users later — so auth, signing
 | ⋯ menu | Choose version / roll back, open install folder, create desktop shortcut, uninstall | should |
 | Tray icon, notifications | Tray menu to open apps; toast on new updates | later |
 
-**Out of scope:** macOS/Linux builds, MSI/WinGet installers, admin installs, extensions/fonts pages, web build — all present in craft-launcher, not needed here.
+**Out of scope:** macOS/Linux builds, MSI/WinGet packages, admin installs (the launcher itself ships a per-user Inno Setup `setup.exe`, 2026-12-13), extensions/fonts pages, web build — all present in craft-launcher, not needed here.
 
 ## Status
 Just an idea — kicked off 2026-12-12. Reference studied: `storytold/craft-launcher` v0.20.7.

@@ -7,3 +7,5 @@
 *.pem.private
 .env
 /dist-tmp/
+/dist/
+__pycache__/

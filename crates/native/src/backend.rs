@@ -5,6 +5,7 @@
 //! the queue (it sends the next install when the previous one finishes).
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, RwLock};
@@ -19,22 +20,30 @@ pub use crate::install::Stage;
 use crate::install::{self, InstallError, SUMS_ASSET};
 use crate::paths::Paths;
 use crate::state::State;
-use crate::{CATALOG_BRANCH, LAUNCHER_REPO, auth, launch};
+use crate::{CATALOG_BRANCH, LAUNCHER_REPO, auth, launch, self_update};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     /// Reload the catalog, installed versions, every app's releases and the launcher's own.
     Refresh,
     /// Install (or reinstall) exactly this version.
-    Install { id: String, version: Version },
+    Install {
+        id: String,
+        version: Version,
+    },
     /// Cancel the running install, if any.
     CancelInstall,
     Uninstall(String),
-    Open { id: String, args: String },
+    Open {
+        id: String,
+        args: String,
+    },
     ShowInExplorer(String),
     SignIn,
     CancelSignIn,
     SignOut,
+    /// Download the newer launcher found by the last refresh and swap it in for the next start.
+    UpdateLauncher,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,16 +74,50 @@ pub enum Event {
         catalog_warning: Option<String>,
     },
     /// Releases of one app, newest first (non-SemVer tags left out).
-    Releases { id: String, result: Result<Vec<ReleaseInfo>, RepoProblem> },
-    LauncherUpdate { version: Version, notes: String },
-    Progress { id: String, stage: Stage, fraction: f32 },
-    Installed { id: String, version: Version },
-    InstallFailed { id: String, error: String, cancelled: bool },
-    Uninstalled { id: String },
+    Releases {
+        id: String,
+        result: Result<Vec<ReleaseInfo>, RepoProblem>,
+    },
+    LauncherUpdate {
+        version: Version,
+        notes: String,
+    },
+    LauncherUpdateProgress {
+        stage: Stage,
+        fraction: f32,
+    },
+    /// The new exe is in place; it runs from the next start (`exe` is the path to start).
+    LauncherUpdateReady {
+        version: Version,
+        exe: PathBuf,
+    },
+    LauncherUpdateFailed(String),
+    Progress {
+        id: String,
+        stage: Stage,
+        fraction: f32,
+    },
+    Installed {
+        id: String,
+        version: Version,
+    },
+    InstallFailed {
+        id: String,
+        error: String,
+        cancelled: bool,
+    },
+    Uninstalled {
+        id: String,
+    },
     /// A one-line message for the status bar.
     Message(String),
-    SignInCode { user_code: String, verification_uri: String },
-    SignedIn { login: String },
+    SignInCode {
+        user_code: String,
+        verification_uri: String,
+    },
+    SignedIn {
+        login: String,
+    },
     SignedOut,
     SignInFailed(String),
 }
@@ -95,6 +138,9 @@ struct Inner {
     refreshing: AtomicBool,
     /// Another refresh was asked for while one ran (e.g. sign-in/out changed the client).
     refresh_again: AtomicBool,
+    /// Newest launcher release above this build, from the last refresh.
+    launcher_release: Mutex<Option<(Version, Release)>>,
+    updating_launcher: AtomicBool,
     events: Sender<Event>,
     notify: Box<dyn Fn() + Send + Sync>,
 }
@@ -152,6 +198,8 @@ impl Backend {
             signing_in: AtomicBool::new(false),
             refreshing: AtomicBool::new(false),
             refresh_again: AtomicBool::new(false),
+            launcher_release: Mutex::new(None),
+            updating_launcher: AtomicBool::new(false),
             events,
             notify: Box::new(notify),
         });
@@ -215,19 +263,18 @@ impl Backend {
                 }
             }
             Command::CancelSignIn => inner.cancel_sign_in.store(true, Ordering::SeqCst),
-            Command::SignOut => {
-                match auth::delete_token() {
-                    Ok(()) => {
-                        inner.set_client(Client::new(None));
-                        if let Ok(mut map) = inner.releases.lock() {
-                            map.clear();
-                        }
-                        inner.emit(Event::SignedOut);
-                        request_refresh(inner);
+            Command::UpdateLauncher => start_launcher_update(inner),
+            Command::SignOut => match auth::delete_token() {
+                Ok(()) => {
+                    inner.set_client(Client::new(None));
+                    if let Ok(mut map) = inner.releases.lock() {
+                        map.clear();
                     }
-                    Err(e) => inner.emit(Event::Message(e)),
+                    inner.emit(Event::SignedOut);
+                    request_refresh(inner);
                 }
-            }
+                Err(e) => inner.emit(Event::Message(e)),
+            },
         }
     }
 }
@@ -321,6 +368,9 @@ fn refresh(inner: &Inner) {
         if let Some((version, release)) = newest
             && version.cmp_precedence(&own).is_gt()
         {
+            if let Ok(mut slot) = inner.launcher_release.lock() {
+                *slot = Some((version.clone(), release.clone()));
+            }
             inner.emit(Event::LauncherUpdate { version, notes: release.body.clone().unwrap_or_default() });
         }
     }
@@ -342,8 +392,7 @@ pub fn summarize(app: &AppEntry, releases: &[Release]) -> Vec<ReleaseInfo> {
         .filter_map(|r| {
             let version = parse_tag(&r.tag_name)?;
             let asset = app.asset_name(&version);
-            let installable =
-                r.assets.iter().any(|a| a.name == asset) && r.assets.iter().any(|a| a.name == SUMS_ASSET);
+            let installable = r.assets.iter().any(|a| a.name == asset) && r.assets.iter().any(|a| a.name == SUMS_ASSET);
             Some(ReleaseInfo {
                 published: r.published_at.as_deref().map(format_date).unwrap_or_default(),
                 notes: r.body.clone().unwrap_or_default(),
@@ -435,7 +484,8 @@ fn sign_in(inner: &Inner) -> bool {
             return false;
         }
     };
-    inner.emit(Event::SignInCode { user_code: code.user_code.clone(), verification_uri: code.verification_uri.clone() });
+    inner
+        .emit(Event::SignInCode { user_code: code.user_code.clone(), verification_uri: code.verification_uri.clone() });
     let token = match auth::wait_for_token(client_id, &code, &|| !inner.cancel_sign_in.load(Ordering::SeqCst)) {
         Ok(token) => token,
         Err(e) => {
@@ -458,4 +508,40 @@ fn sign_in(inner: &Inner) -> bool {
     inner.set_client(client);
     inner.emit(Event::SignedIn { login });
     true
+}
+
+fn start_launcher_update(inner: &Arc<Inner>) {
+    if inner.updating_launcher.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let worker = Arc::clone(inner);
+    let spawned = std::thread::Builder::new().name("suite-self-update".into()).spawn(move || {
+        let result = update_launcher(&worker);
+        worker.updating_launcher.store(false, Ordering::SeqCst);
+        match result {
+            Ok((version, exe)) => worker.emit(Event::LauncherUpdateReady { version, exe }),
+            Err(e) => worker.emit(Event::LauncherUpdateFailed(e)),
+        }
+    });
+    if let Err(e) = spawned {
+        inner.updating_launcher.store(false, Ordering::SeqCst);
+        inner.emit(Event::LauncherUpdateFailed(format!("couldn't start the update: {e}")));
+    }
+}
+
+fn update_launcher(inner: &Inner) -> Result<(Version, PathBuf), String> {
+    let (version, release) = inner
+        .launcher_release
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+        .ok_or_else(|| "no newer launcher release is known — check for updates first".to_owned())?;
+    let exe = std::env::current_exe().map_err(|e| format!("can't find the running exe: {e}"))?;
+    let client = inner.client();
+    self_update::update(&client, &inner.paths, &release, &version, &exe, &mut |stage, fraction| {
+        inner.emit(Event::LauncherUpdateProgress { stage, fraction });
+        true
+    })
+    .map_err(|e| e.to_string())?;
+    Ok((version, exe))
 }

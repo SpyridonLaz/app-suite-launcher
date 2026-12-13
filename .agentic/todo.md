@@ -18,7 +18,7 @@
 - [x] Catalog signing keypair + `apps/catalog-sign` + `sign-catalog.yml` (2026-12-13)
 - [x] `crates/native`: device-flow sign-in + keyring, Releases with ETag cache, download → verify → extract → state.json (2026-12-13)
 - [x] UI wired to the backend, mock removed (2026-12-13)
-- [ ] Launcher self-update in place (rename running exe, restart); today the banner opens the release page
+- [x] Launcher self-update in place (rename running exe, restart) — v0.3.0
 - [ ] Start-menu shortcuts on install
 - [ ] Pre-release opt-in setting
 - [ ] App-repo release workflow template (zip + SHA256SUMS.txt) to copy into each app

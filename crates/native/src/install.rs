@@ -74,7 +74,7 @@ impl From<FetchError> for InstallError {
     }
 }
 
-fn io_err(e: io::Error) -> InstallError {
+pub(crate) fn io_err(e: io::Error) -> InstallError {
     InstallError::Io(e.to_string())
 }
 
@@ -209,9 +209,9 @@ fn remove_other_versions(paths: &Paths, id: &str, keep: &Version) {
     }
 }
 
-struct HashingWriter<W: Write> {
-    inner: W,
-    hasher: Sha256,
+pub(crate) struct HashingWriter<W: Write> {
+    pub(crate) inner: W,
+    pub(crate) hasher: Sha256,
 }
 
 impl<W: Write> Write for HashingWriter<W> {
