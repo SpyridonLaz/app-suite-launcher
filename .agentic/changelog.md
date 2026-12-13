@@ -2,6 +2,9 @@
 
 Newest first. One line per change.
 
+## 2026-12-14
+- v0.4.0: look matches ArtCraft Launcher 0.20.8 (palette, bundled Inter/Archivo/Geist Mono, card hover: wash, top rule, icon rise; no lift or glow); custom title bar with settings gear; Settings → Check for updates; live catalog read from the `catalog` branch (CI publishes list + signature in one commit; main still gets the signature for 0.3.0). NOTICE credits ArtCraft (MIT) and the fonts. Tests: 360 workspace. Skeptic: PASS WITH NOTES.
+
 ## 2026-12-13
 - v0.3.0: per-user Inno Setup installer (`installer/launcher.iss`, built in `release.yml`), F monogram icon (`assets/icon/make_icon.py`, embedded via `build.rs`, window icon), launcher self-update in place (`crates/native/src/self_update.rs`: verified zip → rename running exe to `.old` → swap; banner Update / Restart now). Tests: 14 icon, 39 self-update (release), 315 workspace. Two skeptic passes; open: V-3 trust model (decisions.md).
 - Mock data removed. New `crates/native`: signed catalog (network → cache → bundled), GitHub Releases with ETag cache, download → SHA-256 verify → path-checked zip extract → atomic swap → `state.json`, open / show in Explorer / uninstall, optional device-flow sign-in (token in Credential Manager). UI install queue drives the backend. Catalog signing key generated (`crates/core/assets/catalog.pub`), `apps/catalog-sign`, workflows `sign-catalog.yml` + `release.yml`. Repo made public.
