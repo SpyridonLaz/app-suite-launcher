@@ -9,7 +9,7 @@ use egui::{
 use crate::icons::{self, Icon};
 use crate::model::{Job, LibraryPrefs, Row, Status, display_order, updatable_count};
 use crate::theme::{self, caps, mono};
-use crate::{Action, Dialog, LauncherApp, ViewMode};
+use crate::{Account, Action, Dialog, LauncherApp, ViewMode};
 
 const ROW_HEIGHT: f32 = 80.0;
 const ICON_SIZE: f32 = 44.0;
@@ -23,7 +23,7 @@ const CARD_HEIGHT: f32 = 190.0;
 
 pub(crate) fn draw(root: &mut Ui, app: &mut LauncherApp, actions: &mut Vec<Action>) {
     let ctx = root.ctx().clone();
-    title_bar(root);
+    title_bar(root, app, actions);
     if app.launcher_update.is_some() {
         banner(root, app, actions);
     }
@@ -40,8 +40,15 @@ pub(crate) fn draw(root: &mut Ui, app: &mut LauncherApp, actions: &mut Vec<Actio
             ui.add_space(10.0);
             let visible = display_order(&app.rows, &app.prefs, app.show_hidden, &app.search);
             if visible.is_empty() {
-                let text =
-                    if app.search.trim().is_empty() { "All apps are hidden." } else { "No apps match your search." };
+                let text = if app.loading {
+                    "Loading the app list…"
+                } else if app.rows.is_empty() {
+                    "The app list is empty."
+                } else if app.search.trim().is_empty() {
+                    "All apps are hidden."
+                } else {
+                    "No apps match your search."
+                };
                 ui.add_space(40.0);
                 ui.vertical_centered(|ui| ui.label(RichText::new(text).color(theme::TEXT_MUTED)));
                 return;
@@ -59,7 +66,7 @@ pub(crate) fn draw(root: &mut Ui, app: &mut LauncherApp, actions: &mut Vec<Actio
     dialogs(&ctx, app, actions);
 }
 
-fn title_bar(root: &mut Ui) {
+fn title_bar(root: &mut Ui, app: &LauncherApp, actions: &mut Vec<Action>) {
     egui::Panel::top("title")
         .frame(Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(16, 10)).stroke(theme::border()))
         .show(root, |ui| {
@@ -67,12 +74,45 @@ fn title_bar(root: &mut Ui) {
                 ui.label(RichText::new("APP SUITE").size(20.0).strong().extra_letter_spacing(2.0));
                 ui.add_space(12.0);
                 ui.label(caps("Launcher", 11.0).color(theme::TEXT_MUTED));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| account(ui, &app.account, actions));
             });
         });
 }
 
+/// Sign-in state, right side of the title bar (laid out right to left).
+fn account(ui: &mut Ui, account: &Account, actions: &mut Vec<Action>) {
+    match account {
+        Account::SignedOut => {
+            let button = ui
+                .add(Button::new(caps("Sign in with GitHub", 11.0)).fill(Color32::TRANSPARENT).min_size(vec2(0.0, 30.0)))
+                .on_hover_text("Optional. Signed out you see public apps; signed in you also see private apps your account can read.");
+            if button.clicked() {
+                actions.push(Action::SignIn);
+            }
+            ui.label(RichText::new("Public apps").small().color(theme::TEXT_MUTED));
+        }
+        Account::Pending { code, uri } => {
+            if ui.add(Button::new(caps("Cancel", 11.0)).fill(Color32::TRANSPARENT)).clicked() {
+                actions.push(Action::CancelSignIn);
+            }
+            if ui.add(Button::new(caps("Open page", 11.0)).fill(Color32::TRANSPARENT)).clicked() && uri.starts_with("https://github.com/") {
+                actions.push(Action::OpenUrl(uri.clone()));
+            }
+            ui.label(mono(code.clone(), 15.0).color(theme::ACCENT));
+            ui.label(RichText::new("Enter this code on GitHub (copied):").small().color(theme::TEXT_MUTED));
+        }
+        Account::SignedIn(login) => {
+            if ui.add(Button::new(caps("Sign out", 11.0)).fill(Color32::TRANSPARENT)).clicked() {
+                actions.push(Action::SignOut);
+            }
+            let who = if login.is_empty() { "Signed in".to_owned() } else { format!("Signed in as {login}") };
+            ui.label(RichText::new(who).small().color(theme::TEXT_MUTED));
+        }
+    }
+}
+
 fn banner(root: &mut Ui, app: &mut LauncherApp, actions: &mut Vec<Action>) {
-    let version = app.launcher_update.clone().unwrap_or_default();
+    let version = app.launcher_update.as_ref().map(|u| u.version.to_string()).unwrap_or_default();
     egui::Panel::top("banner")
         .frame(
             Frame::new()
@@ -89,7 +129,7 @@ fn banner(root: &mut Ui, app: &mut LauncherApp, actions: &mut Vec<Action>) {
                     if icons::button(ui, Icon::Close, 32.0, false, false).on_hover_text("Dismiss").clicked() {
                         app.launcher_update = None;
                     }
-                    if solid_button(ui, "Update and restart", 0.0).clicked() {
+                    if solid_button(ui, "Download update", 0.0).clicked() {
                         actions.push(Action::LauncherUpdate);
                     }
                     let (arrow_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
@@ -246,6 +286,7 @@ fn status_badge(ui: &mut Ui, status: Status) {
     let color = match status {
         Status::UpdateAvailable => theme::BADGE_UPDATE,
         Status::Installing(_) | Status::Waiting => theme::ACCENT,
+        Status::NoAccess | Status::Error => theme::DANGER,
         _ => theme::BADGE_INSTALLED,
     };
     // Painted at its own size: a Frame here would stretch to the row height.
@@ -314,8 +355,19 @@ fn row_actions(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<A
                         actions.push(Action::Queue(id.clone()));
                     }
                 }
-                Status::Unavailable | Status::Waiting | Status::Installing(_) => {
-                    ui.add_enabled(false, Button::new(caps("No release", 12.0)).min_size(vec2(width, 36.0)));
+                status @ (Status::Unavailable
+                | Status::Waiting
+                | Status::Installing(_)
+                | Status::Checking
+                | Status::NoAccess
+                | Status::Error) => {
+                    let hint = match status {
+                        Status::NoAccess => "Private or missing repo. Sign in with an account that can read it.",
+                        Status::Error => "Couldn't load releases. Try the refresh button.",
+                        _ => "No installable release yet.",
+                    };
+                    ui.add_enabled(false, Button::new(caps(status.label(), 12.0)).min_size(vec2(width, 36.0)))
+                        .on_disabled_hover_text(hint);
                 }
             }
             more_menu(ui, row, prefs, actions);
@@ -338,8 +390,8 @@ fn more_menu(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Act
             }
         };
         let text = |t: &str| RichText::new(t).size(14.0);
-        item(ui, text("Choose version"), row.latest.is_some(), Action::ChooseVersion(id.clone()));
-        item(ui, text("Release notes"), row.latest.is_some(), Action::ShowNotes(id.clone()));
+        item(ui, text("Choose version"), !row.releases.is_empty() && idle, Action::ChooseVersion(id.clone()));
+        item(ui, text("Release notes"), row.notes().is_some(), Action::ShowNotes(id.clone()));
         item(ui, text("Download again"), installed && idle, Action::Reinstall(id.clone()));
         item(ui, text("Open"), installed && idle, Action::Open(id.clone()));
         item(ui, text("Launch options…"), true, Action::EditLaunchOptions(id.clone()));
@@ -439,19 +491,74 @@ fn dialogs(ctx: &egui::Context, app: &mut LauncherApp, actions: &mut Vec<Action>
     };
     match dialog {
         Dialog::Notes(id) => {
-            let title = name(&id).unwrap_or_else(|| "App Suite Launcher".to_owned());
-            window(format!("Release notes — {title}")).open(&mut keep_open).show(ctx, |ui| {
-                ui.set_width(420.0);
-                ui.label(RichText::new("Release notes come from the GitHub Release body.").color(theme::TEXT_MUTED));
-                ui.add_space(8.0);
-                ui.label("• Placeholder note — the network side isn't built yet.");
+            let (title, version, notes) = match app.rows.iter().find(|r| r.app.id == id) {
+                Some(row) => {
+                    let info = row.notes();
+                    (
+                        row.app.name.clone(),
+                        info.map(|i| i.version.to_string()).unwrap_or_default(),
+                        info.map(|i| i.notes.clone()).unwrap_or_default(),
+                    )
+                }
+                None => match &app.launcher_update {
+                    Some(u) => ("App Suite Launcher".to_owned(), u.version.to_string(), u.notes.clone()),
+                    None => ("App Suite Launcher".to_owned(), String::new(), String::new()),
+                },
+            };
+            window(format!("Release notes — {title} {version}")).open(&mut keep_open).show(ctx, |ui| {
+                ui.set_width(520.0);
+                ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    if notes.trim().is_empty() {
+                        ui.label(RichText::new("This release has no notes.").color(theme::TEXT_MUTED));
+                    } else {
+                        ui.label(notes.trim());
+                    }
+                });
             });
+        }
+        Dialog::Versions(id) => {
+            let Some(row) = app.rows.iter().find(|r| r.app.id == id) else {
+                app.dialog = None;
+                return;
+            };
+            let idle = row.job.is_none();
+            let mut chosen = false;
+            window(format!("Choose version — {}", row.app.name)).open(&mut keep_open).show(ctx, |ui| {
+                ui.set_width(460.0);
+                ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    for release in &row.releases {
+                        ui.horizontal(|ui| {
+                            ui.label(mono(release.version.to_string(), 15.0));
+                            if release.prerelease {
+                                ui.label(caps("Pre-release", 9.0).color(theme::BADGE_UPDATE));
+                            }
+                            if row.installed.as_ref() == Some(&release.version) {
+                                ui.label(caps("Installed", 9.0).color(theme::BADGE_INSTALLED));
+                            }
+                            ui.label(RichText::new(&release.published).color(theme::TEXT_MUTED));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let enabled = idle && release.installable;
+                                let button = ui
+                                    .add_enabled(enabled, Button::new(caps("Install", 11.0)).min_size(vec2(80.0, 28.0)))
+                                    .on_disabled_hover_text("This release has no package for this app, or no SHA256SUMS.txt.");
+                                if button.clicked() {
+                                    actions.push(Action::QueueVersion(id.clone(), release.version.clone()));
+                                    chosen = true;
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+            if chosen {
+                keep_open = false;
+            }
         }
         Dialog::ConfirmUninstall(id) => {
             let title = name(&id).unwrap_or_else(|| id.clone());
             window(format!("Uninstall {title}?")).show(ctx, |ui| {
                 ui.set_width(420.0);
-                ui.label("Removes the app's folder and its Start-menu shortcut.");
+                ui.label("Removes the app's folder.");
                 ui.label(RichText::new("Your settings and files in %APPDATA% are kept.").color(theme::TEXT_MUTED));
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {

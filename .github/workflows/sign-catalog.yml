@@ -1,0 +1,36 @@
+name: Sign catalog
+
+on:
+  push:
+    branches: [main]
+    paths: ["catalog/apps.json"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sign-catalog
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Sign catalog/apps.json
+        env:
+          CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
+        run: cargo run --quiet --release -p catalog-sign -- sign catalog/apps.json catalog/apps.json.sig
+      - name: Commit the signature
+        run: |
+          if git diff --quiet -- catalog/apps.json.sig; then
+            echo "Signature unchanged."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add catalog/apps.json.sig
+          git commit -m "Sign catalog"
+          git push

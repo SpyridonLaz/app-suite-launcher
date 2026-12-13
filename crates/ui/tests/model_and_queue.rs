@@ -1,18 +1,30 @@
 use semver::Version;
 use suite_core::Catalog;
-use suite_ui::mock::{self, SimulatedQueue};
+use suite_native::{ReleaseInfo, RepoProblem};
 use suite_ui::model::{Job, Row, Status, updatable_count};
+use suite_ui::queue::{Cancelled, InstallQueue};
 
 fn v(s: &str) -> Version {
     Version::parse(s).unwrap()
 }
 
-fn row(id: &str, installed: Option<&str>, latest: Option<&str>) -> Row {
+fn rel(version: &str, installable: bool, prerelease: bool, published: &str) -> ReleaseInfo {
+    ReleaseInfo { version: v(version), published: published.into(), notes: format!("notes {version}"), prerelease, installable }
+}
+
+fn bare(id: &str, installed: Option<&str>) -> Row {
     let json = format!(
         r##"{{"schema":1,"apps":[{{"id":"{id}","name":"Notepad AI","tagline":"Smart Notes","repo":"o/n","publisher":"Acme Labs","color":"#112233","exe":"a.exe"}}]}}"##
     );
     let app = Catalog::parse_unverified(json.as_bytes()).unwrap().apps.remove(0);
-    Row { app, installed: installed.map(v), latest: latest.map(v), released: String::new(), job: None }
+    Row::new(app, installed.map(v))
+}
+
+/// A row whose releases are known; `latest` is its one installable stable release.
+fn row(id: &str, installed: Option<&str>, latest: Option<&str>) -> Row {
+    let mut r = bare(id, installed);
+    r.set_releases(Ok(latest.map(|l| vec![rel(l, true, false, "Dec 12, 2026")]).unwrap_or_default()));
+    r
 }
 
 // ---- Row ----
@@ -91,25 +103,118 @@ fn updatable_count_counts_only_idle_updates() {
     assert_eq!(updatable_count(&[]), 0);
 }
 
-// ---- mock ----
+// ---- Row::new / set_releases / offers / notes ----
 
 #[test]
-fn mock_catalog_has_no_skipped_rows() {
-    let c = Catalog::parse_unverified(include_bytes!("../src/mock_catalog.json")).unwrap();
-    assert!(c.skipped.is_empty(), "{:?}", c.skipped);
-    assert_eq!(mock::rows().len(), c.apps.len());
+fn new_row_is_checking_with_no_data() {
+    let r = bare("a", None);
+    assert!(r.checking && r.latest.is_none() && r.releases.is_empty() && r.problem.is_none());
+    assert_eq!(r.status(), Status::Checking);
+    assert!(!r.can_queue());
 }
 
 #[test]
-fn mock_rows_cover_all_states() {
-    let rows = mock::rows();
-    assert!(rows.iter().all(|r| r.job.is_none()));
-    let has = |s: Status| rows.iter().any(|r| r.status() == s);
-    assert!(has(Status::Unavailable));
-    assert!(has(Status::NotInstalled));
-    assert!(has(Status::Installed));
-    assert!(has(Status::UpdateAvailable));
-    assert!(updatable_count(&rows) >= 2);
+fn checking_applies_only_when_nothing_is_installed() {
+    assert_eq!(bare("a", Some("1.0.0")).status(), Status::Installed);
+}
+
+#[test]
+fn set_releases_picks_newest_installable_stable() {
+    let mut r = bare("a", None);
+    r.set_releases(Ok(vec![
+        rel("3.0.0-beta.1", true, true, "Dec 3, 2026"),
+        rel("2.5.0", false, false, "Dec 2, 2026"),
+        rel("2.0.0", true, false, "Dec 1, 2026"),
+        rel("1.0.0", true, false, "Nov 1, 2026"),
+    ]));
+    assert!(!r.checking);
+    assert_eq!(r.latest, Some(v("2.0.0")));
+    assert_eq!(r.released, "Dec 1, 2026");
+    assert_eq!(r.releases.len(), 4);
+    assert_eq!(r.status(), Status::NotInstalled);
+}
+
+#[test]
+fn set_releases_picks_newest_even_if_given_unsorted() {
+    let mut r = bare("a", None);
+    r.set_releases(Ok(vec![rel("1.0.0", true, false, ""), rel("1.10.0", true, false, ""), rel("1.2.0", true, false, "")]));
+    assert_eq!(r.latest, Some(v("1.10.0")));
+    assert_eq!(r.released, "—", "no date -> dash");
+}
+
+#[test]
+fn set_releases_only_prerelease_or_uninstallable_means_no_latest() {
+    let mut r = bare("a", None);
+    r.set_releases(Ok(vec![rel("1.0.0-rc.1", true, true, ""), rel("1.0.0", false, false, "")]));
+    assert_eq!(r.latest, None);
+    assert_eq!(r.status(), Status::Unavailable);
+}
+
+#[test]
+fn set_releases_empty_is_unavailable_not_checking() {
+    let mut r = bare("a", None);
+    r.set_releases(Ok(vec![]));
+    assert_eq!(r.status(), Status::Unavailable);
+}
+
+#[test]
+fn set_releases_error_sets_status_when_nothing_known() {
+    let mut r = bare("a", None);
+    r.set_releases(Err(RepoProblem::NoAccess));
+    assert_eq!(r.status(), Status::NoAccess);
+    let mut r = bare("a", None);
+    r.set_releases(Err(RepoProblem::RateLimited));
+    assert_eq!(r.status(), Status::Error);
+    let mut r = bare("a", None);
+    r.set_releases(Err(RepoProblem::Error("boom".into())));
+    assert_eq!(r.status(), Status::Error);
+    assert!(!r.checking);
+}
+
+#[test]
+fn set_releases_error_keeps_previous_data() {
+    let mut r = row("a", None, Some("1.0.0"));
+    r.set_releases(Err(RepoProblem::RateLimited));
+    assert_eq!(r.latest, Some(v("1.0.0")));
+    assert_eq!(r.releases.len(), 1);
+    assert_eq!(r.problem, Some(RepoProblem::RateLimited));
+    assert_eq!(r.status(), Status::NotInstalled, "latest known, so the problem doesn't hide it");
+}
+
+#[test]
+fn error_does_not_hide_an_installed_app() {
+    let mut r = bare("a", Some("1.0.0"));
+    r.set_releases(Err(RepoProblem::NoAccess));
+    assert_eq!(r.status(), Status::Installed);
+}
+
+#[test]
+fn successful_refresh_clears_the_problem() {
+    let mut r = bare("a", None);
+    r.set_releases(Err(RepoProblem::NoAccess));
+    r.set_releases(Ok(vec![rel("1.0.0", true, false, "")]));
+    assert_eq!(r.problem, None);
+    assert_eq!(r.status(), Status::NotInstalled);
+}
+
+#[test]
+fn offers_only_installable_listed_versions() {
+    let mut r = bare("a", None);
+    r.set_releases(Ok(vec![rel("2.0.0-beta.1", true, true, ""), rel("1.5.0", false, false, ""), rel("1.0.0", true, false, "")]));
+    assert!(r.offers(&v("1.0.0")));
+    assert!(r.offers(&v("2.0.0-beta.1")), "installable prereleases can be chosen");
+    assert!(!r.offers(&v("1.5.0")));
+    assert!(!r.offers(&v("9.9.9")));
+}
+
+#[test]
+fn notes_prefer_latest_then_first_release() {
+    let mut r = bare("a", None);
+    assert!(r.notes().is_none());
+    r.set_releases(Ok(vec![rel("2.0.0-beta.1", true, true, ""), rel("1.0.0", true, false, "")]));
+    assert_eq!(r.notes().unwrap().version, v("1.0.0"));
+    r.set_releases(Ok(vec![rel("2.0.0-beta.1", true, true, ""), rel("1.0.0", false, false, "")]));
+    assert_eq!(r.notes().unwrap().version, v("2.0.0-beta.1"), "no latest -> first release");
 }
 
 // ---- queue ----
@@ -128,133 +233,152 @@ fn job(rows: &[Row], id: &str) -> Option<Job> {
 }
 
 #[test]
-fn first_runs_later_wait() {
+fn push_marks_waiting_and_pump_starts_only_the_front() {
     let mut rows = four();
-    let mut q = SimulatedQueue::default();
+    let mut q = InstallQueue::default();
     assert!(q.is_empty());
-    assert!(q.enqueue(&mut rows, "a"));
-    assert!(q.enqueue(&mut rows, "b"));
-    assert!(!q.is_empty());
+    assert!(q.push(&mut rows, "a", v("1.0.0")));
+    assert!(q.push(&mut rows, "b", v("2.0.0")));
+    assert_eq!((q.len(), q.running()), (2, None));
+    assert_eq!(job(&rows, "a"), Some(Job::Waiting));
+    assert_eq!(q.pump(&mut rows), Some(("a".to_owned(), v("1.0.0"))));
+    assert_eq!(q.running(), Some("a"));
     assert_eq!(job(&rows, "a"), Some(Job::Running { progress: 0.0 }));
     assert_eq!(job(&rows, "b"), Some(Job::Waiting));
 }
 
 #[test]
-fn enqueue_rejects_duplicate_unknown_and_unqueueable() {
+fn pump_hands_out_a_job_once() {
     let mut rows = four();
-    let mut q = SimulatedQueue::default();
-    assert!(q.enqueue(&mut rows, "a"));
-    assert!(!q.enqueue(&mut rows, "a"));
-    assert!(!q.enqueue(&mut rows, "zzz"));
-    assert!(!q.enqueue(&mut rows, "d"));
-    assert_eq!(job(&rows, "d"), None);
-    assert_eq!(job(&rows, "a"), Some(Job::Running { progress: 0.0 }));
+    let mut q = InstallQueue::default();
+    assert_eq!(q.pump(&mut rows), None, "empty");
+    q.push(&mut rows, "a", v("1.0.0"));
+    assert!(q.pump(&mut rows).is_some());
+    assert_eq!(q.pump(&mut rows), None);
+    assert_eq!(q.pump(&mut rows), None);
 }
 
 #[test]
-fn tick_on_empty_queue_returns_false() {
+fn push_rejects_unknown_duplicate_unoffered() {
     let mut rows = four();
-    let mut q = SimulatedQueue::default();
-    assert!(!q.tick(&mut rows, 1.0, 1.0));
+    let mut q = InstallQueue::default();
+    assert!(q.push(&mut rows, "a", v("1.0.0")));
+    assert!(!q.push(&mut rows, "a", v("1.0.0")), "already queued");
+    assert!(!q.push(&mut rows, "zzz", v("1.0.0")), "unknown id");
+    assert!(!q.push(&mut rows, "c", v("1.0.0")), "version not offered");
+    assert_eq!(job(&rows, "c"), None);
+    assert_eq!(q.len(), 1);
 }
 
 #[test]
-fn tick_advances_only_front() {
+fn push_rejects_an_app_that_already_has_a_job() {
     let mut rows = four();
-    let mut q = SimulatedQueue::default();
-    q.enqueue(&mut rows, "a");
-    q.enqueue(&mut rows, "b");
-    assert!(q.tick(&mut rows, 0.5, 0.5));
-    assert_eq!(job(&rows, "a"), Some(Job::Running { progress: 0.25 }));
-    assert_eq!(job(&rows, "b"), Some(Job::Waiting));
-}
-
-#[test]
-fn tick_finishes_and_starts_next() {
-    let mut rows = four();
-    let mut q = SimulatedQueue::default();
-    q.enqueue(&mut rows, "a");
-    q.enqueue(&mut rows, "b");
-    assert!(q.tick(&mut rows, 1.0, 1.0));
-    assert_eq!(rows[0].installed, Some(v("1.0.0")));
-    assert_eq!(rows[0].job, None);
-    assert_eq!(rows[0].status(), Status::Installed);
-    assert_eq!(job(&rows, "b"), Some(Job::Running { progress: 0.0 }));
-    assert!(!q.tick(&mut rows, 10.0, 1.0));
-    assert_eq!(rows[1].installed, Some(v("2.0.0")));
+    rows[2].job = Some(Job::Waiting);
+    let mut q = InstallQueue::default();
+    assert!(!q.push(&mut rows, "c", v("3.0.0")));
     assert!(q.is_empty());
-    assert_eq!(updatable_count(&rows), 0);
 }
 
 #[test]
-fn tick_accumulates_over_several_calls() {
+fn progress_updates_only_the_running_job_and_clamps() {
     let mut rows = four();
-    let mut q = SimulatedQueue::default();
-    q.enqueue(&mut rows, "a");
-    assert!(q.tick(&mut rows, 0.5, 1.0));
-    assert!(q.tick(&mut rows, 0.25, 1.0));
-    assert_eq!(job(&rows, "a"), Some(Job::Running { progress: 0.75 }));
-    assert!(!q.tick(&mut rows, 0.25, 1.0));
-    assert_eq!(rows[0].installed, Some(v("1.0.0")));
-}
-
-#[test]
-fn negative_dt_does_not_move_backwards() {
-    let mut rows = four();
-    let mut q = SimulatedQueue::default();
-    q.enqueue(&mut rows, "a");
-    q.tick(&mut rows, 0.5, 1.0);
-    assert!(q.tick(&mut rows, -3.0, 1.0));
+    let mut q = InstallQueue::default();
+    q.push(&mut rows, "a", v("1.0.0"));
+    q.push(&mut rows, "b", v("2.0.0"));
+    q.progress(&mut rows, "a", 0.5);
+    assert_eq!(job(&rows, "a"), Some(Job::Waiting), "not started: ignored");
+    q.pump(&mut rows);
+    q.progress(&mut rows, "a", 0.5);
     assert_eq!(job(&rows, "a"), Some(Job::Running { progress: 0.5 }));
+    q.progress(&mut rows, "b", 0.9);
+    assert_eq!(job(&rows, "b"), Some(Job::Waiting), "waiting job ignored");
+    q.progress(&mut rows, "a", 7.0);
+    assert_eq!(job(&rows, "a"), Some(Job::Running { progress: 1.0 }));
+    q.progress(&mut rows, "a", -1.0);
+    assert_eq!(job(&rows, "a"), Some(Job::Running { progress: 0.0 }));
+    q.progress(&mut rows, "zzz", 0.3);
 }
 
 #[test]
-fn cancel_running_starts_next() {
+fn finish_clears_the_job_and_lets_the_next_start() {
     let mut rows = four();
-    let mut q = SimulatedQueue::default();
-    q.enqueue(&mut rows, "a");
-    q.enqueue(&mut rows, "b");
-    q.tick(&mut rows, 0.5, 1.0);
-    q.cancel(&mut rows, "a");
+    let mut q = InstallQueue::default();
+    q.push(&mut rows, "a", v("1.0.0"));
+    q.push(&mut rows, "b", v("2.0.0"));
+    q.pump(&mut rows);
+    assert!(q.finish(&mut rows, "a"));
     assert_eq!(job(&rows, "a"), None);
-    assert_eq!(rows[0].installed, None);
-    assert_eq!(job(&rows, "b"), Some(Job::Running { progress: 0.0 }));
-}
-
-#[test]
-fn cancel_waiting_leaves_running_alone() {
-    let mut rows = four();
-    let mut q = SimulatedQueue::default();
-    q.enqueue(&mut rows, "a");
-    q.enqueue(&mut rows, "b");
-    q.enqueue(&mut rows, "c");
-    q.tick(&mut rows, 0.5, 1.0);
-    q.cancel(&mut rows, "b");
-    assert_eq!(job(&rows, "a"), Some(Job::Running { progress: 0.5 }));
-    assert_eq!(job(&rows, "b"), None);
-    assert_eq!(job(&rows, "c"), Some(Job::Waiting));
-    q.tick(&mut rows, 1.0, 1.0);
-    assert_eq!(job(&rows, "c"), Some(Job::Running { progress: 0.0 }));
-}
-
-#[test]
-fn cancel_unknown_is_noop_and_cancel_last_empties() {
-    let mut rows = four();
-    let mut q = SimulatedQueue::default();
-    q.cancel(&mut rows, "a");
-    q.enqueue(&mut rows, "a");
-    q.cancel(&mut rows, "zzz");
-    assert_eq!(job(&rows, "a"), Some(Job::Running { progress: 0.0 }));
-    q.cancel(&mut rows, "a");
+    assert_eq!(q.running(), None);
+    assert_eq!(q.pump(&mut rows), Some(("b".to_owned(), v("2.0.0"))));
+    assert!(q.finish(&mut rows, "b"));
     assert!(q.is_empty());
-    assert!(!q.tick(&mut rows, 1.0, 1.0));
 }
 
 #[test]
-fn can_requeue_after_cancel() {
+fn finish_ignored_for_ids_that_are_not_running() {
     let mut rows = four();
-    let mut q = SimulatedQueue::default();
-    q.enqueue(&mut rows, "a");
+    let mut q = InstallQueue::default();
+    assert!(!q.finish(&mut rows, "a"), "empty queue");
+    q.push(&mut rows, "a", v("1.0.0"));
+    assert!(!q.finish(&mut rows, "a"), "queued but not started");
+    q.push(&mut rows, "b", v("2.0.0"));
+    q.pump(&mut rows);
+    assert!(!q.finish(&mut rows, "b"), "waiting behind the running one");
+    assert!(!q.finish(&mut rows, "zzz"));
+    assert_eq!(q.len(), 2);
+    assert_eq!(job(&rows, "b"), Some(Job::Waiting));
+}
+
+#[test]
+fn cancel_results() {
+    let mut rows = four();
+    let mut q = InstallQueue::default();
+    assert_eq!(q.cancel(&mut rows, "a"), Cancelled::NotQueued);
+    q.push(&mut rows, "a", v("1.0.0"));
+    assert_eq!(q.cancel(&mut rows, "a"), Cancelled::Removed, "queued but not started");
+    assert!(q.is_empty());
+    q.push(&mut rows, "a", v("1.0.0"));
+    q.push(&mut rows, "b", v("2.0.0"));
+    q.pump(&mut rows);
+    assert_eq!(q.cancel(&mut rows, "a"), Cancelled::MustStopRunning);
+    assert_eq!(job(&rows, "a"), Some(Job::Running { progress: 0.0 }), "stays until finish");
+    assert_eq!(q.cancel(&mut rows, "b"), Cancelled::Removed);
+    assert_eq!(job(&rows, "b"), None);
+    assert_eq!(q.cancel(&mut rows, "zzz"), Cancelled::NotQueued);
+}
+
+#[test]
+fn cancel_waiting_leaves_running_and_order_alone() {
+    let mut rows = four();
+    let mut q = InstallQueue::default();
+    q.push(&mut rows, "a", v("1.0.0"));
+    q.push(&mut rows, "b", v("2.0.0"));
+    q.push(&mut rows, "c", v("3.0.0"));
+    q.pump(&mut rows);
+    q.cancel(&mut rows, "b");
+    assert_eq!(job(&rows, "a"), Some(Job::Running { progress: 0.0 }));
+    assert_eq!(job(&rows, "c"), Some(Job::Waiting));
+    q.finish(&mut rows, "a");
+    assert_eq!(q.pump(&mut rows).map(|j| j.0), Some("c".to_owned()));
+}
+
+#[test]
+fn can_requeue_after_cancel_and_after_finish() {
+    let mut rows = four();
+    let mut q = InstallQueue::default();
+    q.push(&mut rows, "a", v("1.0.0"));
     q.cancel(&mut rows, "a");
-    assert!(q.enqueue(&mut rows, "a"));
+    assert!(q.push(&mut rows, "a", v("1.0.0")));
+    q.pump(&mut rows);
+    q.finish(&mut rows, "a");
+    assert!(q.push(&mut rows, "a", v("1.0.0")));
+}
+
+#[test]
+fn updatable_count_ignores_apps_with_jobs_after_queueing() {
+    let mut rows = four();
+    let mut q = InstallQueue::default();
+    assert_eq!(updatable_count(&rows), 1);
+    q.push(&mut rows, "b", v("2.0.0"));
+    assert_eq!(updatable_count(&rows), 0);
 }

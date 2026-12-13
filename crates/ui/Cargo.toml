@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 suite-core.workspace = true
+suite-native.workspace = true
 egui.workspace = true
 eframe.workspace = true
 serde.workspace = true

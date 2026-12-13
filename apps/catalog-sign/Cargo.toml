@@ -1,0 +1,17 @@
+[package]
+name = "catalog-sign"
+description = "Generates the catalog signing key and signs catalog/apps.json (used by CI)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+suite-core.workspace = true
+ed25519-dalek.workspace = true
+base64.workspace = true
+hex.workspace = true
+getrandom.workspace = true
+
+[lints]
+workspace = true

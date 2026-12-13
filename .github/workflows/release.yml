@@ -1,0 +1,50 @@
+name: Release launcher
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Build
+        shell: pwsh
+        env:
+          # Public by design (device flow has no secret); set it as a repository variable.
+          APP_SUITE_GITHUB_CLIENT_ID: ${{ vars.APP_SUITE_GITHUB_CLIENT_ID }}
+        run: |
+          # Keep build-machine paths out of the exe.
+          $env:RUSTFLAGS = "--remap-path-prefix=$env:GITHUB_WORKSPACE=/build --remap-path-prefix=$env:USERPROFILE=/home"
+          cargo build --release --locked -p app-suite-launcher
+      - name: Package
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ($env:TAG -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$') { throw "Tag '$env:TAG' is not vX.Y.Z" }
+          $version = $env:TAG.Substring(1)
+          $crate = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq 'app-suite-launcher'
+          if ($crate.version -ne $version) { throw "Tag $version doesn't match Cargo version $($crate.version)" }
+          $zip = "app-suite-launcher-$version-win-x64.zip"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path target/release/app-suite-launcher.exe -DestinationPath "dist/$zip"
+          $hash = (Get-FileHash "dist/$zip" -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("dist/SHA256SUMS.txt", "$hash  $zip`n")
+          "ZIP=dist/$zip" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $extra = @()
+          if ($env:TAG -match '-') { $extra += '--prerelease' }
+          gh release create $env:TAG $env:ZIP dist/SHA256SUMS.txt --title $env:TAG --generate-notes @extra

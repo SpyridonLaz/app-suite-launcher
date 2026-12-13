@@ -1,0 +1,83 @@
+//! Loading the catalog: from GitHub (signature checked), else the last verified copy in the cache
+//! (signature checked again), else the copy compiled into the launcher.
+
+use std::path::Path;
+
+use suite_core::{Catalog, CatalogKey};
+
+use crate::github::{Client, FetchError};
+
+/// The pinned public key (32 bytes, hex). Rotating it needs a launcher release.
+pub const PUBLIC_KEY_HEX: &str = include_str!("../../core/assets/catalog.pub");
+/// The catalog as it was when this launcher was built; trusted because it ships inside the exe.
+const BUNDLED_CATALOG: &[u8] = include_bytes!("../../../catalog/apps.json");
+
+pub const CATALOG_PATH: &str = "catalog/apps.json";
+pub const SIGNATURE_PATH: &str = "catalog/apps.json.sig";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Network,
+    Cache,
+    Bundled,
+}
+
+#[derive(Debug, Clone)]
+pub struct Loaded {
+    pub catalog: Catalog,
+    pub source: Source,
+    /// Why the network copy wasn't used, when it wasn't.
+    pub warning: Option<String>,
+}
+
+pub fn key() -> CatalogKey {
+    CatalogKey::from_hex(PUBLIC_KEY_HEX).expect("the pinned catalog key is valid")
+}
+
+/// Network → cache → bundled. Never fails: the bundled copy is always there.
+pub fn load(client: &Client, repo: &str, branch: &str, cache_dir: &Path) -> Loaded {
+    let key = key();
+    let network = fetch_verified(client, repo, branch, &key);
+    match network {
+        Ok((catalog, bytes, sig)) => {
+            // Best effort: a cache that can't be written only costs the offline fallback.
+            let _ = save_cache(cache_dir, &bytes, &sig);
+            Loaded { catalog, source: Source::Network, warning: None }
+        }
+        Err(reason) => match load_cache(cache_dir, &key) {
+            Some(catalog) => Loaded { catalog, source: Source::Cache, warning: Some(reason) },
+            None => Loaded { catalog: bundled(), source: Source::Bundled, warning: Some(reason) },
+        },
+    }
+}
+
+pub fn bundled() -> Catalog {
+    Catalog::parse_unverified(BUNDLED_CATALOG).expect("the bundled catalog is valid")
+}
+
+fn fetch_verified(
+    client: &Client,
+    repo: &str,
+    branch: &str,
+    key: &CatalogKey,
+) -> Result<(Catalog, Vec<u8>, String), String> {
+    let describe = |what: &str, e: FetchError| format!("couldn't download the {what}: {e}");
+    let bytes = client.repo_file(repo, CATALOG_PATH, branch).map_err(|e| describe("catalog", e))?;
+    let sig = client.repo_file(repo, SIGNATURE_PATH, branch).map_err(|e| describe("catalog signature", e))?;
+    let sig = String::from_utf8(sig).map_err(|_| "the catalog signature isn't text".to_owned())?;
+    let catalog = Catalog::parse_signed(&bytes, &sig, key).map_err(|e| format!("catalog rejected: {e}"))?;
+    Ok((catalog, bytes, sig))
+}
+
+fn save_cache(dir: &Path, bytes: &[u8], sig: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join("apps.json"), bytes)?;
+    std::fs::write(dir.join("apps.json.sig"), sig)
+}
+
+/// The cached copy, only if its signature still checks out.
+pub fn load_cache(dir: &Path, key: &CatalogKey) -> Option<Catalog> {
+    let bytes = std::fs::read(dir.join("apps.json")).ok()?;
+    let sig = std::fs::read_to_string(dir.join("apps.json.sig")).ok()?;
+    Catalog::parse_signed(&bytes, &sig, key).ok()
+}

@@ -1,18 +1,26 @@
 use semver::Version;
 use suite_core::Catalog;
-use suite_ui::mock::SimulatedQueue;
+use suite_native::ReleaseInfo;
+use suite_ui::queue::InstallQueue;
 use suite_ui::model::{Job, LibraryPrefs, Row, display_order, updatable_count};
 
 fn v(s: &str) -> Version {
     Version::parse(s).unwrap()
 }
 
+fn rel(version: &str, installable: bool, prerelease: bool) -> ReleaseInfo {
+    ReleaseInfo { version: v(version), published: "Dec 12, 2026".into(), notes: String::new(), prerelease, installable }
+}
+
+/// A row whose releases are known: `latest` (if any) is the only, installable, stable release.
 fn row(id: &str, name: &str, installed: Option<&str>, latest: Option<&str>) -> Row {
     let json = format!(
         r##"{{"schema":1,"apps":[{{"id":"{id}","name":"{name}","repo":"o/n","publisher":"P","color":"#112233","exe":"a.exe"}}]}}"##
     );
     let app = Catalog::parse_unverified(json.as_bytes()).unwrap().apps.remove(0);
-    Row { app, installed: installed.map(v), latest: latest.map(v), released: String::new(), job: None }
+    let mut r = Row::new(app, installed.map(v));
+    r.set_releases(Ok(latest.map(|l| vec![rel(l, true, false)]).unwrap_or_default()));
+    r
 }
 
 fn rows() -> Vec<Row> {
@@ -157,15 +165,20 @@ fn display_order_empty_rows() {
     assert!(display_order(&[], &LibraryPrefs::default(), true, "").is_empty());
 }
 
-// ---- reinstall ----
+// ---- reinstall (the same version pushed again) ----
 
 fn installed_rows() -> Vec<Row> {
-    vec![
+    let mut rows = vec![
         row("a", "A", Some("1.0.0"), Some("2.0.0")),
         row("b", "B", Some("1.0.0"), Some("1.0.0")),
         row("c", "C", None, Some("1.0.0")),
         row("d", "D", Some("3.0.0"), None),
-    ]
+    ];
+    // "a" also still offers its installed 1.0.0.
+    rows[0].set_releases(Ok(vec![rel("2.0.0", true, false), rel("1.0.0", true, false)]));
+    // "d" offers its installed version although it is not the newest stable one.
+    rows[3].set_releases(Ok(vec![rel("3.0.0", true, true)]));
+    rows
 }
 
 fn job(rows: &[Row], id: &str) -> Option<Job> {
@@ -173,110 +186,108 @@ fn job(rows: &[Row], id: &str) -> Option<Job> {
 }
 
 #[test]
-fn reinstall_allowed_only_when_installed() {
+fn reinstall_of_current_version_is_queued() {
     let mut rows = installed_rows();
-    let mut q = SimulatedQueue::default();
-    assert!(!q.enqueue_reinstall(&mut rows, "c"), "not installed");
-    assert!(!q.enqueue_reinstall(&mut rows, "zzz"), "unknown");
-    assert!(q.is_empty());
-    assert!(q.enqueue_reinstall(&mut rows, "b"), "installed and current");
-    assert!(q.enqueue_reinstall(&mut rows, "d"), "installed, no release");
+    let mut q = InstallQueue::default();
+    assert!(q.push(&mut rows, "b", v("1.0.0")));
+    assert_eq!(job(&rows, "b"), Some(Job::Waiting));
+    assert_eq!(q.pump(&mut rows), Some(("b".to_owned(), v("1.0.0"))));
     assert_eq!(job(&rows, "b"), Some(Job::Running { progress: 0.0 }));
-    assert_eq!(job(&rows, "d"), Some(Job::Waiting));
+}
+
+#[test]
+fn reinstall_of_a_prerelease_only_app_is_offered() {
+    let mut rows = installed_rows();
+    let mut q = InstallQueue::default();
+    assert!(rows[3].latest.is_none());
+    assert!(q.push(&mut rows, "d", v("3.0.0")));
+}
+
+#[test]
+fn reinstall_of_a_version_that_is_not_offered_is_refused() {
+    let mut rows = installed_rows();
+    let mut q = InstallQueue::default();
+    assert!(!q.push(&mut rows, "b", v("0.9.0")));
+    assert!(!q.push(&mut rows, "c", v("2.0.0")));
+    assert!(q.is_empty());
 }
 
 #[test]
 fn reinstall_rejects_already_queued_and_job_rows() {
     let mut rows = installed_rows();
-    let mut q = SimulatedQueue::default();
-    assert!(q.enqueue_reinstall(&mut rows, "b"));
-    assert!(!q.enqueue_reinstall(&mut rows, "b"));
-    assert!(q.enqueue(&mut rows, "a"));
-    assert!(!q.enqueue_reinstall(&mut rows, "a"));
-    assert!(!q.enqueue(&mut rows, "b"));
+    let mut q = InstallQueue::default();
+    assert!(q.push(&mut rows, "b", v("1.0.0")));
+    assert!(!q.push(&mut rows, "b", v("1.0.0")));
+    assert!(q.push(&mut rows, "a", v("2.0.0")));
+    assert!(!q.push(&mut rows, "a", v("1.0.0")));
 }
 
 #[test]
-fn reinstall_keeps_installed_version_on_finish() {
+fn finished_reinstall_leaves_the_row_for_the_backend_to_update() {
+    // The queue itself never touches `installed`; the UI does that on the Installed event.
     let mut rows = installed_rows();
-    rows[0].latest = Some(v("2.0.0"));
-    let mut q = SimulatedQueue::default();
-    assert!(q.enqueue_reinstall(&mut rows, "a"));
-    assert!(!q.tick(&mut rows, 10.0, 1.0));
-    assert_eq!(rows[0].installed, Some(v("1.0.0")), "not bumped to latest");
+    let mut q = InstallQueue::default();
+    assert!(q.push(&mut rows, "a", v("1.0.0")));
+    q.pump(&mut rows);
+    assert!(q.finish(&mut rows, "a"));
+    assert_eq!(rows[0].installed, Some(v("1.0.0")));
     assert_eq!(rows[0].job, None);
     assert_eq!(updatable_count(&rows), 1, "still updatable afterwards");
     assert!(q.is_empty());
 }
 
 #[test]
-fn reinstall_progress_and_next_job_starts() {
+fn mixed_queue_runs_in_order_and_cancel_of_waiting_keeps_the_rest() {
     let mut rows = installed_rows();
-    let mut q = SimulatedQueue::default();
-    q.enqueue_reinstall(&mut rows, "b");
-    q.enqueue(&mut rows, "c");
-    assert!(q.tick(&mut rows, 0.5, 1.0));
-    assert_eq!(job(&rows, "b"), Some(Job::Running { progress: 0.5 }));
-    assert_eq!(job(&rows, "c"), Some(Job::Waiting));
-    assert!(q.tick(&mut rows, 0.5, 1.0));
-    assert_eq!(job(&rows, "b"), None);
-    assert_eq!(job(&rows, "c"), Some(Job::Running { progress: 0.0 }));
-    assert!(!q.tick(&mut rows, 1.0, 1.0));
-    assert_eq!(rows[2].installed, Some(v("1.0.0")));
-}
-
-#[test]
-fn normal_job_then_reinstall_mixed_queue() {
-    let mut rows = installed_rows();
-    let mut q = SimulatedQueue::default();
-    q.enqueue(&mut rows, "a");
-    q.enqueue_reinstall(&mut rows, "d");
-    q.tick(&mut rows, 1.0, 1.0);
-    assert_eq!(rows[0].installed, Some(v("2.0.0")), "normal enqueue still bumps");
-    assert_eq!(job(&rows, "d"), Some(Job::Running { progress: 0.0 }));
-    q.tick(&mut rows, 1.0, 1.0);
-    assert_eq!(rows[3].installed, Some(v("3.0.0")));
-    assert!(q.is_empty());
-}
-
-#[test]
-fn cancel_reinstall_running_and_waiting() {
-    let mut rows = installed_rows();
-    let mut q = SimulatedQueue::default();
-    q.enqueue_reinstall(&mut rows, "b");
-    q.enqueue_reinstall(&mut rows, "d");
-    q.enqueue(&mut rows, "c");
+    let mut q = InstallQueue::default();
+    q.push(&mut rows, "b", v("1.0.0"));
+    q.push(&mut rows, "d", v("3.0.0"));
+    q.push(&mut rows, "c", v("1.0.0"));
+    assert_eq!(q.pump(&mut rows).map(|j| j.0), Some("b".to_owned()));
     q.cancel(&mut rows, "d");
     assert_eq!(job(&rows, "d"), None);
-    assert_eq!(job(&rows, "b"), Some(Job::Running { progress: 0.0 }));
-    q.cancel(&mut rows, "b");
-    assert_eq!(job(&rows, "c"), Some(Job::Running { progress: 0.0 }));
-    assert!(q.enqueue_reinstall(&mut rows, "b"), "can requeue after cancel");
-    assert_eq!(rows[1].installed, Some(v("1.0.0")));
+    assert!(q.finish(&mut rows, "b"));
+    assert_eq!(q.pump(&mut rows).map(|j| j.0), Some("c".to_owned()));
+    assert!(q.push(&mut rows, "b", v("1.0.0")), "can requeue after finishing");
 }
 
-// ---- tick when the queued row vanished (R-9) ----
+// ---- a queued row that vanished from the catalog ----
 
 #[test]
-fn tick_skips_a_vanished_front_row_and_starts_the_next() {
+fn retain_known_drops_an_unstarted_front_job_whose_app_left() {
     let mut rows = vec![row("a", "A", None, Some("1.0.0")), row("b", "B", None, Some("2.0.0"))];
-    let mut q = SimulatedQueue::default();
-    assert!(q.enqueue(&mut rows, "a"));
-    assert!(q.enqueue(&mut rows, "b"));
-    // The caller now hands over rows without "a".
-    let rest = &mut rows[1..];
-    assert!(q.tick(rest, 0.1, 1.0), "b is still queued");
-    assert_eq!(rest[0].job, Some(Job::Running { progress: 0.0 }), "b started");
-    assert!(!q.tick(rest, 5.0, 1.0));
-    assert_eq!(rest[0].installed, Some(v("2.0.0")));
-    assert!(q.is_empty());
+    let mut q = InstallQueue::default();
+    assert!(q.push(&mut rows, "a", v("1.0.0")));
+    assert!(q.push(&mut rows, "b", v("2.0.0")));
+    // The caller now hands over rows without "a"; nothing has started yet.
+    q.retain_known(&rows[1..]);
+    assert_eq!(q.len(), 1);
+    assert_eq!(q.pump(&mut rows[1..]).map(|j| j.0), Some("b".to_owned()));
 }
 
 #[test]
-fn tick_with_only_a_vanished_row_empties_the_queue() {
-    let mut rows = vec![row("a", "A", None, Some("1.0.0"))];
-    let mut q = SimulatedQueue::default();
-    q.enqueue(&mut rows, "a");
-    assert!(!q.tick(&mut [], 1.0, 1.0));
-    assert!(q.is_empty());
+fn retain_known_keeps_the_running_job_even_if_its_app_left() {
+    let mut rows = vec![row("a", "A", None, Some("1.0.0")), row("b", "B", None, Some("2.0.0"))];
+    let mut q = InstallQueue::default();
+    q.push(&mut rows, "a", v("1.0.0"));
+    q.push(&mut rows, "b", v("2.0.0"));
+    assert_eq!(q.pump(&mut rows).map(|j| j.0), Some("a".to_owned()));
+    let rest = &mut rows[1..];
+    q.retain_known(rest);
+    assert_eq!(q.len(), 2, "the running job is kept even though its app left");
+    assert_eq!(q.running(), Some("a"));
+    assert!(q.finish(&mut [], "a"));
+    assert_eq!(q.pump(rest).map(|j| j.0), Some("b".to_owned()));
+}
+
+#[test]
+fn retain_known_drops_a_waiting_job_for_a_vanished_app() {
+    let mut rows = vec![row("a", "A", None, Some("1.0.0")), row("b", "B", None, Some("2.0.0"))];
+    let mut q = InstallQueue::default();
+    q.push(&mut rows, "a", v("1.0.0"));
+    q.push(&mut rows, "b", v("2.0.0"));
+    q.pump(&mut rows);
+    q.retain_known(&rows[..1]);
+    assert_eq!(q.len(), 1);
+    assert_eq!(q.running(), Some("a"));
 }

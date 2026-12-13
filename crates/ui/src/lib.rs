@@ -1,20 +1,25 @@
 //! The launcher window: update banner, toolbar, and the app library as a list or a grid.
-//! Runs on mock data until the native side (network, install) exists.
+//! All data comes from `suite_native::Backend` (catalog, releases, installs, sign-in).
 
 mod icons;
-pub mod mock;
 pub mod model;
+pub mod queue;
 pub mod theme;
 mod view;
 
-use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::mpsc::Receiver;
 
-use crate::mock::SimulatedQueue;
+use semver::Version;
+use serde::{Deserialize, Serialize};
+use suite_core::AppEntry;
+use suite_native::{Backend, Command, Event, Paths, Stage};
+
 use crate::model::{LibraryPrefs, Row};
+use crate::queue::{Cancelled, InstallQueue};
 
 const STORAGE_KEY: &str = "app-suite-launcher.ui";
-/// Simulated install speed: a full bar in about 2.5 s.
-const MOCK_PROGRESS_PER_SECOND: f32 = 0.4;
+const LAUNCHER_RELEASES: &str = "https://github.com/SpyridonLaz/app-suite-launcher/releases/latest";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ViewMode {
@@ -35,6 +40,7 @@ struct Persisted {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Action {
     Queue(String),
+    QueueVersion(String, Version),
     QueueAllUpdates,
     Cancel(String),
     Open(String),
@@ -51,44 +57,76 @@ pub(crate) enum Action {
     ToggleHidden(String),
     Refresh,
     LauncherUpdate,
+    SignIn,
+    CancelSignIn,
+    SignOut,
 }
 
 /// The one dialog that can be open.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Dialog {
     Notes(String),
+    Versions(String),
     ConfirmUninstall(String),
     LaunchOptions { id: String, text: String },
 }
 
+/// GitHub sign-in, shown in the title bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Account {
+    SignedOut,
+    /// Waiting for the user to enter `code` at `uri`.
+    Pending { code: String, uri: String },
+    SignedIn(String),
+}
+
+/// A newer launcher release.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LauncherUpdate {
+    pub version: Version,
+    pub notes: String,
+}
+
 pub struct LauncherApp {
     rows: Vec<Row>,
-    queue: SimulatedQueue,
+    queue: InstallQueue,
+    backend: Backend,
+    events: Receiver<Event>,
     prefs: LibraryPrefs,
     search: String,
     view: ViewMode,
     show_hidden: bool,
-    /// Newer launcher version offered in the banner (mock), until dismissed.
-    launcher_update: Option<String>,
+    launcher_update: Option<LauncherUpdate>,
+    account: Account,
     dialog: Option<Dialog>,
     /// One-line feedback at the bottom.
     status_line: String,
+    /// The catalog hasn't arrived yet.
+    loading: bool,
 }
 
 impl LauncherApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply(&cc.egui_ctx);
         let persisted: Persisted = cc.storage.and_then(|s| eframe::get_value(s, STORAGE_KEY)).unwrap_or_default();
+        let paths = Paths::from_env().unwrap_or_else(|| Paths::at(std::env::temp_dir().join("AppSuite")));
+        let ctx = cc.egui_ctx.clone();
+        let (backend, events) = Backend::start(paths, move || ctx.request_repaint());
+        let account = if backend.is_signed_in() { Account::SignedIn(String::new()) } else { Account::SignedOut };
         Self {
-            rows: mock::rows(),
-            queue: SimulatedQueue::default(),
+            rows: Vec::new(),
+            queue: InstallQueue::default(),
+            backend,
+            events,
             prefs: persisted.prefs,
             search: String::new(),
             view: persisted.view,
             show_hidden: false,
-            launcher_update: Some("0.2.0".to_owned()),
+            launcher_update: None,
+            account,
             dialog: None,
-            status_line: "Mock data — nothing is downloaded or installed yet.".to_owned(),
+            status_line: "Loading the app list…".to_owned(),
+            loading: true,
         }
     }
 
@@ -100,26 +138,56 @@ impl LauncherApp {
         self.row(id).map_or_else(|| id.to_owned(), |r| r.app.name.clone())
     }
 
+    fn enqueue(&mut self, id: &str, version: Version) {
+        if self.queue.push(&mut self.rows, id, version) {
+            self.start_next();
+        }
+    }
+
+    /// Hands the next queued job to the backend, if none is running.
+    fn start_next(&mut self) {
+        if let Some((id, version)) = self.queue.pump(&mut self.rows) {
+            self.backend.send(Command::Install { id, version });
+        }
+    }
+
     fn handle(&mut self, action: Action) {
         match action {
             Action::Queue(id) => {
-                self.queue.enqueue(&mut self.rows, &id);
+                if let Some(version) = self.row(&id).filter(|r| r.can_queue()).and_then(|r| r.latest.clone()) {
+                    self.enqueue(&id, version);
+                }
             }
+            Action::QueueVersion(id, version) => self.enqueue(&id, version),
             Action::QueueAllUpdates => {
-                let ids: Vec<String> = self
+                let updates: Vec<(String, Version)> = self
                     .rows
                     .iter()
                     .filter(|r| r.job.is_none() && r.status() == model::Status::UpdateAvailable)
-                    .map(|r| r.app.id.clone())
+                    .filter_map(|r| Some((r.app.id.clone(), r.latest.clone()?)))
                     .collect();
-                for id in ids {
-                    self.queue.enqueue(&mut self.rows, &id);
+                for (id, version) in updates {
+                    self.enqueue(&id, version);
                 }
             }
-            Action::Cancel(id) => self.queue.cancel(&mut self.rows, &id),
+            Action::Cancel(id) => match self.queue.cancel(&mut self.rows, &id) {
+                Cancelled::MustStopRunning => {
+                    self.backend.send(Command::CancelInstall);
+                    self.status_line = format!("Cancelling {}…", self.name(&id));
+                }
+                Cancelled::Removed | Cancelled::NotQueued => {}
+            },
             Action::Reinstall(id) => {
-                if self.queue.enqueue_reinstall(&mut self.rows, &id) {
-                    self.status_line = format!("Downloading {} again (mock).", self.name(&id));
+                let installed = self.row(&id).filter(|r| r.job.is_none()).and_then(|r| r.installed.clone());
+                match installed {
+                    Some(version) if self.row(&id).is_some_and(|r| r.offers(&version)) => {
+                        self.status_line = format!("Downloading {} {version} again.", self.name(&id));
+                        self.enqueue(&id, version);
+                    }
+                    Some(version) => {
+                        self.status_line = format!("{} {version} is no longer offered as a release.", self.name(&id));
+                    }
+                    None => {}
                 }
             }
             Action::Open(id) => {
@@ -129,14 +197,11 @@ impl LauncherApp {
                         self.status_line = format!("{} is being installed — open it when that finishes.", row.app.name);
                         return;
                     }
-                    let args = self.prefs.launch_args.get(&id).map(|a| format!(" {a}")).unwrap_or_default();
-                    self.status_line = format!("Would start {}{args} — not wired yet.", row.app.exe);
+                    let args = self.prefs.launch_args.get(&id).cloned().unwrap_or_default();
+                    self.backend.send(Command::Open { id, args });
                 }
             }
-            Action::ChooseVersion(id) => {
-                self.status_line =
-                    format!("Choose version for {} needs the release list (network layer) — later.", self.name(&id));
-            }
+            Action::ChooseVersion(id) => self.dialog = Some(Dialog::Versions(id)),
             Action::ShowNotes(id) => self.dialog = Some(Dialog::Notes(id)),
             Action::EditLaunchOptions(id) => {
                 let text = self.prefs.launch_args.get(&id).cloned().unwrap_or_default();
@@ -146,21 +211,19 @@ impl LauncherApp {
                 self.prefs.set_launch_args(&id, &text);
                 self.status_line = format!("Launch options saved for {}.", self.name(&id));
             }
-            Action::ShowInExplorer(id) => {
-                self.status_line = format!("Would open %LOCALAPPDATA%\\AppSuite\\apps\\{id} — not wired yet.");
-            }
+            Action::ShowInExplorer(id) => self.backend.send(Command::ShowInExplorer(id)),
             Action::AskUninstall(id) => self.dialog = Some(Dialog::ConfirmUninstall(id)),
             Action::Uninstall(id) => {
                 let name = self.name(&id);
                 // The dialog isn't modal, so a job may have started (e.g. UPDATE ALL) since it opened.
-                match self.rows.iter_mut().find(|r| r.app.id == id) {
+                match self.row(&id) {
                     Some(row) if row.job.is_some() => {
                         self.status_line =
                             format!("{name} wasn't uninstalled: it is being installed. Try again when that finishes.");
                     }
                     Some(row) if row.installed.is_some() => {
-                        row.installed = None;
-                        self.status_line = format!("{name} uninstalled (mock).");
+                        self.status_line = format!("Uninstalling {name}…");
+                        self.backend.send(Command::Uninstall(id));
                     }
                     _ => {}
                 }
@@ -179,29 +242,148 @@ impl LauncherApp {
                     format!("{} is shown again.", self.name(&id))
                 };
             }
-            Action::Refresh => self.status_line = "Checked for updates (mock).".to_owned(),
+            Action::Refresh => {
+                self.status_line = "Checking for updates…".to_owned();
+                self.backend.send(Command::Refresh);
+            }
+            // The release page is opened in `ui()`; replacing the running exe in place comes later.
             Action::LauncherUpdate => {
-                self.status_line = "Launcher self-update is not wired yet.".to_owned();
-                self.launcher_update = None;
+                self.status_line = "Opened the launcher's latest release — download it to update.".to_owned();
+            }
+            Action::SignIn => {
+                self.status_line = "Starting GitHub sign-in…".to_owned();
+                self.backend.send(Command::SignIn);
+            }
+            Action::CancelSignIn => {
+                self.backend.send(Command::CancelSignIn);
+                self.account = Account::SignedOut;
+            }
+            Action::SignOut => {
+                self.backend.send(Command::SignOut);
+                self.account = Account::SignedOut;
             }
         }
+    }
+
+    /// Applies one backend event. Returns a URL to open in the browser, if any.
+    fn apply(&mut self, event: Event) -> Option<String> {
+        match event {
+            Event::Library { apps, installed, catalog_warning } => {
+                self.set_library(apps, &installed);
+                self.loading = false;
+                self.status_line = catalog_warning.unwrap_or_else(|| "App list up to date.".to_owned());
+            }
+            Event::Releases { id, result } => {
+                if let Some(row) = self.rows.iter_mut().find(|r| r.app.id == id) {
+                    row.set_releases(result);
+                }
+            }
+            Event::LauncherUpdate { version, notes } => self.launcher_update = Some(LauncherUpdate { version, notes }),
+            Event::Progress { id, stage, fraction } => {
+                let overall = match stage {
+                    Stage::Downloading => fraction * 0.85,
+                    Stage::Verifying => 0.85,
+                    Stage::Extracting => 0.88 + fraction * 0.12,
+                };
+                self.queue.progress(&mut self.rows, &id, overall);
+            }
+            Event::Installed { id, version } => {
+                if let Some(row) = self.rows.iter_mut().find(|r| r.app.id == id) {
+                    row.installed = Some(version.clone());
+                }
+                self.status_line = format!("{} {version} installed.", self.name(&id));
+                self.queue.finish(&mut self.rows, &id);
+                self.start_next();
+            }
+            Event::InstallFailed { id, error, cancelled } => {
+                self.status_line = if cancelled {
+                    format!("{}: install cancelled.", self.name(&id))
+                } else {
+                    format!("{}: {error}", self.name(&id))
+                };
+                self.queue.finish(&mut self.rows, &id);
+                self.start_next();
+            }
+            Event::Uninstalled { id } => {
+                if let Some(row) = self.rows.iter_mut().find(|r| r.app.id == id) {
+                    row.installed = None;
+                }
+                self.status_line = format!("{} uninstalled.", self.name(&id));
+            }
+            Event::Message(text) => self.status_line = text,
+            Event::SignInCode { user_code, verification_uri } => {
+                self.status_line = format!("Enter {user_code} on the GitHub page that just opened.");
+                let url = verification_uri.starts_with("https://github.com/").then(|| verification_uri.clone());
+                self.account = Account::Pending { code: user_code, uri: verification_uri };
+                return url;
+            }
+            Event::SignedIn { login } => {
+                self.status_line = format!("Signed in as {login}.");
+                self.account = Account::SignedIn(login);
+            }
+            Event::SignedOut => {
+                self.account = Account::SignedOut;
+                self.status_line = "Signed out — showing public apps only.".to_owned();
+            }
+            Event::SignInFailed(reason) => {
+                self.account = Account::SignedOut;
+                self.status_line = reason;
+            }
+        }
+        None
+    }
+
+    /// Rebuilds the rows from a new catalog, keeping what is known about apps that stay.
+    fn set_library(&mut self, apps: Vec<AppEntry>, installed: &BTreeMap<String, Version>) {
+        let mut old: Vec<Row> = std::mem::take(&mut self.rows);
+        self.rows = apps
+            .into_iter()
+            .map(|app| {
+                let installed_version = installed.get(&app.id).cloned();
+                match old.iter().position(|r| r.app.id == app.id) {
+                    Some(pos) => {
+                        let mut row = old.swap_remove(pos);
+                        row.app = app;
+                        // A running job owns the installed version until it reports back.
+                        if row.job.is_none() {
+                            row.installed = installed_version;
+                        }
+                        row
+                    }
+                    None => Row::new(app, installed_version),
+                }
+            })
+            .collect();
+        self.queue.retain_known(&self.rows);
     }
 }
 
 impl eframe::App for LauncherApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let dt = ui.input(|i| i.stable_dt).min(0.1);
-        if self.queue.tick(&mut self.rows, dt, MOCK_PROGRESS_PER_SECOND) {
-            ui.ctx().request_repaint();
+        let mut urls = Vec::new();
+        while let Ok(event) = self.events.try_recv() {
+            if let Some(url) = self.apply(event) {
+                urls.push(url);
+            }
+        }
+        if let Account::Pending { code, .. } = &self.account
+            && !urls.is_empty()
+        {
+            ui.ctx().copy_text(code.clone());
         }
 
         let mut actions = Vec::new();
         view::draw(ui, self, &mut actions);
         for action in actions {
-            if let Action::OpenUrl(url) = &action {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            match &action {
+                Action::OpenUrl(url) => urls.push(url.clone()),
+                Action::LauncherUpdate => urls.push(LAUNCHER_RELEASES.to_owned()),
+                _ => {}
             }
             self.handle(action);
+        }
+        for url in urls {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
         }
     }
 

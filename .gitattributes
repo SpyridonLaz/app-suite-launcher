@@ -1,0 +1,3 @@
+# The catalog is signed byte for byte: never convert its line endings.
+catalog/** -text
+crates/core/assets/** -text

@@ -1,0 +1,461 @@
+//! The UI's single door to the native side. The UI sends `Command`s; work runs on background
+//! threads; results come back as `Event`s on a channel, and `notify` wakes the UI to read them.
+//!
+//! Installs and uninstalls run one at a time on one worker thread, in the order sent. The UI owns
+//! the queue (it sends the next install when the previous one finishes).
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, RwLock};
+
+use semver::Version;
+use suite_core::AppEntry;
+use suite_core::version::parse_tag;
+
+use crate::catalog::{self, Source};
+use crate::github::{Client, FetchError, Release};
+pub use crate::install::Stage;
+use crate::install::{self, InstallError, SUMS_ASSET};
+use crate::paths::Paths;
+use crate::state::State;
+use crate::{CATALOG_BRANCH, LAUNCHER_REPO, auth, launch};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    /// Reload the catalog, installed versions, every app's releases and the launcher's own.
+    Refresh,
+    /// Install (or reinstall) exactly this version.
+    Install { id: String, version: Version },
+    /// Cancel the running install, if any.
+    CancelInstall,
+    Uninstall(String),
+    Open { id: String, args: String },
+    ShowInExplorer(String),
+    SignIn,
+    CancelSignIn,
+    SignOut,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseInfo {
+    pub version: Version,
+    /// `Dec 12, 2026`, or empty.
+    pub published: String,
+    pub notes: String,
+    pub prerelease: bool,
+    /// Has both the package for this app and `SHA256SUMS.txt`.
+    pub installable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepoProblem {
+    /// Private (or missing) and this account — or no account — can't read it.
+    NoAccess,
+    RateLimited,
+    Error(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Library {
+        apps: Vec<AppEntry>,
+        installed: BTreeMap<String, Version>,
+        /// Set when the network catalog wasn't used (offline, bad signature…).
+        catalog_warning: Option<String>,
+    },
+    /// Releases of one app, newest first (non-SemVer tags left out).
+    Releases { id: String, result: Result<Vec<ReleaseInfo>, RepoProblem> },
+    LauncherUpdate { version: Version, notes: String },
+    Progress { id: String, stage: Stage, fraction: f32 },
+    Installed { id: String, version: Version },
+    InstallFailed { id: String, error: String, cancelled: bool },
+    Uninstalled { id: String },
+    /// A one-line message for the status bar.
+    Message(String),
+    SignInCode { user_code: String, verification_uri: String },
+    SignedIn { login: String },
+    SignedOut,
+    SignInFailed(String),
+}
+
+enum Job {
+    Install { id: String, version: Version },
+    Uninstall(String),
+}
+
+struct Inner {
+    paths: Paths,
+    client: RwLock<Arc<Client>>,
+    apps: Mutex<Vec<AppEntry>>,
+    releases: Mutex<HashMap<String, Vec<Release>>>,
+    cancel_install: AtomicBool,
+    cancel_sign_in: AtomicBool,
+    signing_in: AtomicBool,
+    refreshing: AtomicBool,
+    /// Another refresh was asked for while one ran (e.g. sign-in/out changed the client).
+    refresh_again: AtomicBool,
+    events: Sender<Event>,
+    notify: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Inner {
+    fn emit(&self, event: Event) {
+        let _ = self.events.send(event);
+        (self.notify)();
+    }
+
+    fn client(&self) -> Arc<Client> {
+        self.client.read().map(|c| Arc::clone(&c)).unwrap_or_else(|p| Arc::clone(&p.into_inner()))
+    }
+
+    fn set_client(&self, client: Client) {
+        match self.client.write() {
+            Ok(mut c) => *c = Arc::new(client),
+            Err(p) => *p.into_inner() = Arc::new(client),
+        }
+    }
+
+    fn app(&self, id: &str) -> Option<AppEntry> {
+        self.apps.lock().ok()?.iter().find(|a| a.id == id).cloned()
+    }
+
+    fn installed(&self) -> BTreeMap<String, Version> {
+        match State::load(&self.paths.state_file()) {
+            Ok(state) => state.installed,
+            Err(e) => {
+                self.emit(Event::Message(format!("Couldn't read the install list ({e}).")));
+                BTreeMap::new()
+            }
+        }
+    }
+}
+
+pub struct Backend {
+    inner: Arc<Inner>,
+    jobs: Sender<Job>,
+}
+
+impl Backend {
+    /// Starts the worker and an initial refresh. `notify` is called after every event (e.g. to
+    /// request a repaint); it must be cheap and must not block.
+    pub fn start(paths: Paths, notify: impl Fn() + Send + Sync + 'static) -> (Self, Receiver<Event>) {
+        let (events, receiver) = mpsc::channel();
+        let token = auth::load_token();
+        let inner = Arc::new(Inner {
+            paths,
+            client: RwLock::new(Arc::new(Client::new(token))),
+            apps: Mutex::new(Vec::new()),
+            releases: Mutex::new(HashMap::new()),
+            cancel_install: AtomicBool::new(false),
+            cancel_sign_in: AtomicBool::new(false),
+            signing_in: AtomicBool::new(false),
+            refreshing: AtomicBool::new(false),
+            refresh_again: AtomicBool::new(false),
+            events,
+            notify: Box::new(notify),
+        });
+        let (jobs, job_rx) = mpsc::channel::<Job>();
+        let worker = Arc::clone(&inner);
+        std::thread::Builder::new()
+            .name("suite-jobs".into())
+            .spawn(move || {
+                for job in job_rx {
+                    run_job(&worker, job);
+                }
+            })
+            .expect("spawn the job thread");
+        let backend = Self { inner, jobs };
+        backend.send(Command::Refresh);
+        (backend, receiver)
+    }
+
+    /// True when this build can sign in (it has a GitHub client ID).
+    pub fn can_sign_in() -> bool {
+        auth::client_id().is_some()
+    }
+
+    pub fn is_signed_in(&self) -> bool {
+        self.inner.client().is_signed_in()
+    }
+
+    pub fn paths(&self) -> &Paths {
+        &self.inner.paths
+    }
+
+    pub fn send(&self, command: Command) {
+        let inner = &self.inner;
+        match command {
+            Command::Refresh => request_refresh(inner),
+            Command::Install { id, version } => {
+                inner.cancel_install.store(false, Ordering::SeqCst);
+                let _ = self.jobs.send(Job::Install { id, version });
+            }
+            Command::CancelInstall => inner.cancel_install.store(true, Ordering::SeqCst),
+            Command::Uninstall(id) => {
+                let _ = self.jobs.send(Job::Uninstall(id));
+            }
+            Command::Open { id, args } => open(inner, &id, &args),
+            Command::ShowInExplorer(id) => {
+                if let Err(e) = launch::show_in_explorer(&inner.paths, &id) {
+                    inner.emit(Event::Message(format!("Couldn't open the folder: {e}")));
+                }
+            }
+            Command::SignIn => {
+                if !inner.signing_in.swap(true, Ordering::SeqCst) {
+                    inner.cancel_sign_in.store(false, Ordering::SeqCst);
+                    let inner = Arc::clone(inner);
+                    spawn("suite-sign-in", move || {
+                        let signed_in = sign_in(&inner);
+                        inner.signing_in.store(false, Ordering::SeqCst);
+                        if signed_in {
+                            request_refresh(&inner);
+                        }
+                    });
+                }
+            }
+            Command::CancelSignIn => inner.cancel_sign_in.store(true, Ordering::SeqCst),
+            Command::SignOut => {
+                match auth::delete_token() {
+                    Ok(()) => {
+                        inner.set_client(Client::new(None));
+                        if let Ok(mut map) = inner.releases.lock() {
+                            map.clear();
+                        }
+                        inner.emit(Event::SignedOut);
+                        request_refresh(inner);
+                    }
+                    Err(e) => inner.emit(Event::Message(e)),
+                }
+            }
+        }
+    }
+}
+
+/// Runs a refresh now, or right after the one in progress (never two at once, never lost).
+fn request_refresh(inner: &Arc<Inner>) {
+    inner.refresh_again.store(true, Ordering::SeqCst);
+    if inner.refreshing.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let inner = Arc::clone(inner);
+    spawn("suite-refresh", move || {
+        loop {
+            while inner.refresh_again.swap(false, Ordering::SeqCst) {
+                refresh(&inner);
+            }
+            inner.refreshing.store(false, Ordering::SeqCst);
+            // A request that slipped in between the loop and the store above.
+            if !inner.refresh_again.load(Ordering::SeqCst) || inner.refreshing.swap(true, Ordering::SeqCst) {
+                break;
+            }
+        }
+    });
+}
+
+fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
+    let _ = std::thread::Builder::new().name(name.into()).spawn(f);
+}
+
+fn refresh(inner: &Inner) {
+    let client = inner.client();
+    let loaded = catalog::load(&client, LAUNCHER_REPO, CATALOG_BRANCH, &inner.paths.cache_dir());
+    let warning = loaded.warning.map(|w| match loaded.source {
+        Source::Cache => format!("Using the saved app list: {w}"),
+        Source::Bundled => format!("Using the built-in app list: {w}"),
+        Source::Network => w,
+    });
+    let apps = loaded.catalog.apps;
+    if let Ok(mut a) = inner.apps.lock() {
+        a.clone_from(&apps);
+    }
+    inner.emit(Event::Library { apps: apps.clone(), installed: inner.installed(), catalog_warning: warning });
+
+    if client.is_signed_in() {
+        match client.login() {
+            // Only if sign-out didn't swap the client meanwhile.
+            Ok(login) if Arc::ptr_eq(&client, &inner.client()) => inner.emit(Event::SignedIn { login }),
+            Ok(_) => {}
+            Err(FetchError::Denied) => {
+                // The saved token was revoked: carry on signed out.
+                let _ = auth::delete_token();
+                inner.set_client(Client::new(None));
+                inner.emit(Event::SignedOut);
+                inner.emit(Event::Message("Your GitHub sign-in expired; showing public apps only.".into()));
+            }
+            Err(_) => {}
+        }
+    }
+    let client = inner.client();
+
+    for app in &apps {
+        let result = match client.releases(&app.repo.to_string()) {
+            Ok(releases) => {
+                let infos = summarize(app, &releases);
+                if let Ok(mut map) = inner.releases.lock() {
+                    map.insert(app.id.clone(), releases);
+                }
+                Ok(infos)
+            }
+            Err(e) => {
+                let problem = problem(e);
+                if problem == RepoProblem::NoAccess
+                    && let Ok(mut map) = inner.releases.lock()
+                {
+                    map.remove(&app.id);
+                }
+                Err(problem)
+            }
+        };
+        inner.emit(Event::Releases { id: app.id.clone(), result });
+    }
+
+    if let Ok(releases) = client.releases(LAUNCHER_REPO) {
+        let own = Version::parse(env!("CARGO_PKG_VERSION")).expect("crate version is SemVer");
+        let newest = releases
+            .iter()
+            .filter(|r| !r.prerelease)
+            .filter_map(|r| parse_tag(&r.tag_name).map(|v| (v, r)))
+            .filter(|(v, _)| v.pre.is_empty())
+            .max_by(|(a, _), (b, _)| a.cmp_precedence(b));
+        if let Some((version, release)) = newest
+            && version.cmp_precedence(&own).is_gt()
+        {
+            inner.emit(Event::LauncherUpdate { version, notes: release.body.clone().unwrap_or_default() });
+        }
+    }
+}
+
+fn problem(e: FetchError) -> RepoProblem {
+    match e {
+        FetchError::NotFound | FetchError::Denied => RepoProblem::NoAccess,
+        FetchError::RateLimited => RepoProblem::RateLimited,
+        other => RepoProblem::Error(other.to_string()),
+    }
+}
+
+/// The app's SemVer releases, newest first.
+pub fn summarize(app: &AppEntry, releases: &[Release]) -> Vec<ReleaseInfo> {
+    let mut infos: Vec<ReleaseInfo> = releases
+        .iter()
+        .filter(|r| !r.draft)
+        .filter_map(|r| {
+            let version = parse_tag(&r.tag_name)?;
+            let asset = app.asset_name(&version);
+            let installable =
+                r.assets.iter().any(|a| a.name == asset) && r.assets.iter().any(|a| a.name == SUMS_ASSET);
+            Some(ReleaseInfo {
+                published: r.published_at.as_deref().map(format_date).unwrap_or_default(),
+                notes: r.body.clone().unwrap_or_default(),
+                prerelease: r.prerelease || !version.pre.is_empty(),
+                installable,
+                version,
+            })
+        })
+        .collect();
+    infos.sort_by(|a, b| b.version.cmp_precedence(&a.version));
+    infos
+}
+
+/// `2026-12-12T22:08:50Z` → `Dec 12, 2026`. Anything unexpected is returned unchanged.
+pub fn format_date(iso: &str) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let date = iso.get(..10).unwrap_or(iso);
+    let mut parts = date.split('-');
+    let (Some(y), Some(m), Some(d), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return iso.to_owned();
+    };
+    match (y.parse::<u32>(), m.parse::<usize>(), d.parse::<u32>()) {
+        (Ok(y), Ok(m @ 1..=12), Ok(d @ 1..=31)) => format!("{} {d}, {y}", MONTHS[m - 1]),
+        _ => iso.to_owned(),
+    }
+}
+
+fn run_job(inner: &Inner, job: Job) {
+    match job {
+        Job::Install { id, version } => {
+            let result = install_version(inner, &id, &version);
+            match result {
+                Ok(()) => inner.emit(Event::Installed { id, version }),
+                Err(e) => {
+                    let cancelled = e == InstallError::Cancelled;
+                    inner.emit(Event::InstallFailed { id, error: e.to_string(), cancelled });
+                }
+            }
+        }
+        Job::Uninstall(id) => match install::uninstall(&inner.paths, &id) {
+            Ok(()) => inner.emit(Event::Uninstalled { id }),
+            Err(e) => inner.emit(Event::Message(format!("Couldn't uninstall: {e}"))),
+        },
+    }
+}
+
+fn install_version(inner: &Inner, id: &str, version: &Version) -> Result<(), InstallError> {
+    let app = inner.app(id).ok_or_else(|| InstallError::MissingAsset(format!("app `{id}` in the catalog")))?;
+    let client = inner.client();
+    let cached = inner.releases.lock().ok().and_then(|m| m.get(id).cloned());
+    let releases = match cached {
+        Some(r) => r,
+        None => client.releases(&app.repo.to_string())?,
+    };
+    let release = releases
+        .iter()
+        .find(|r| parse_tag(&r.tag_name).is_some_and(|v| v == *version))
+        .ok_or_else(|| InstallError::MissingAsset(format!("release {version}")))?;
+    install::install(&client, &inner.paths, &app, release, version, &mut |stage, fraction| {
+        inner.emit(Event::Progress { id: id.to_owned(), stage, fraction });
+        !inner.cancel_install.load(Ordering::SeqCst)
+    })
+}
+
+fn open(inner: &Inner, id: &str, args: &str) {
+    let Some(app) = inner.app(id) else { return };
+    let Some(version) = inner.installed().remove(id) else {
+        inner.emit(Event::Message(format!("{} isn't installed.", app.name)));
+        return;
+    };
+    match launch::open(&inner.paths, &app, &version, args) {
+        Ok(()) => inner.emit(Event::Message(format!("Started {}.", app.name))),
+        Err(e) => inner.emit(Event::Message(format!("Couldn't start {}: {e}", app.name))),
+    }
+}
+
+/// True when the user ended up signed in.
+fn sign_in(inner: &Inner) -> bool {
+    let Some(client_id) = auth::client_id() else {
+        inner.emit(Event::SignInFailed(
+            "This build can't sign in yet (no GitHub client ID). Public apps work without signing in.".into(),
+        ));
+        return false;
+    };
+    let code = match auth::start(client_id) {
+        Ok(code) => code,
+        Err(e) => {
+            inner.emit(Event::SignInFailed(e));
+            return false;
+        }
+    };
+    inner.emit(Event::SignInCode { user_code: code.user_code.clone(), verification_uri: code.verification_uri.clone() });
+    let token = match auth::wait_for_token(client_id, &code, &|| !inner.cancel_sign_in.load(Ordering::SeqCst)) {
+        Ok(token) => token,
+        Err(e) => {
+            inner.emit(Event::SignInFailed(e));
+            return false;
+        }
+    };
+    let client = Client::new(Some(token.clone()));
+    let login = match client.login() {
+        Ok(login) => login,
+        Err(e) => {
+            inner.emit(Event::SignInFailed(format!("GitHub didn't accept the sign-in: {e}")));
+            return false;
+        }
+    };
+    if let Err(e) = auth::save_token(&token) {
+        // Still usable for this session; just not remembered.
+        inner.emit(Event::Message(e));
+    }
+    inner.set_client(client);
+    inner.emit(Event::SignedIn { login });
+    true
+}

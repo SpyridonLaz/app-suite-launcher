@@ -2,6 +2,10 @@
 
 Newest first. One line per change.
 
+## 2026-12-13
+- Mock data removed. New `crates/native`: signed catalog (network → cache → bundled), GitHub Releases with ETag cache, download → SHA-256 verify → path-checked zip extract → atomic swap → `state.json`, open / show in Explorer / uninstall, optional device-flow sign-in (token in Credential Manager). UI install queue drives the backend. Catalog signing key generated (`crates/core/assets/catalog.pub`), `apps/catalog-sign`, workflows `sign-catalog.yml` + `release.yml`. Repo made public.
+- Fixed skeptic findings: packaging script (ASCII names, strict SemVer, exe casing, zip-vs-source check), workflow tag via `env:`, version compare ignores `+build`, `tagline: null` accepted, Open/Uninstall blocked during a job. 143 Rust tests + 30 packaging smoke cases.
+
 ## 2026-12-12
 - ⋯ menu rebuilt like ArtCraft's (choose version, release notes, download again, open, launch options, show in Explorer, uninstall with confirm, website/repo/releases links, pin, hide); pinned/hidden/launch args persisted; catalog field `website`; vector icons; grid layout fix; device-name and checksum-name hardening.
 - Scaffold: Cargo workspace (`crates/core`, `crates/ui`, `apps/launcher`), egui list/grid views on mock data, `docs/app-contract.md`; workspace skill `/launcher-ready` to onboard apps. Rust + VS Build Tools installed.

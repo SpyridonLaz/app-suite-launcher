@@ -4,6 +4,7 @@
 use semver::Version;
 use suite_core::AppEntry;
 use suite_core::version::{UpdateState, update_state};
+use suite_native::{ReleaseInfo, RepoProblem};
 
 /// An install or update in the queue.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -17,6 +18,12 @@ pub enum Job {
 /// The status column / badge.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Status {
+    /// Releases not loaded yet.
+    Checking,
+    /// The repo is private (or gone) and this account — or no account — can't read it.
+    NoAccess,
+    /// Releases couldn't be loaded (network, rate limit…).
+    Error,
     Unavailable,
     NotInstalled,
     Installed,
@@ -28,6 +35,9 @@ pub enum Status {
 impl Status {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Checking => "Checking",
+            Self::NoAccess => "No access",
+            Self::Error => "Can't check",
             Self::Unavailable => "No release",
             Self::NotInstalled => "Not installed",
             Self::Installed => "Installed",
@@ -42,13 +52,72 @@ impl Status {
 pub struct Row {
     pub app: AppEntry,
     pub installed: Option<Version>,
+    /// Newest installable stable release.
     pub latest: Option<Version>,
     /// Release date of `latest`, already formatted for display.
     pub released: String,
     pub job: Option<Job>,
+    /// Every SemVer release, newest first (for "Choose version" and release notes).
+    pub releases: Vec<ReleaseInfo>,
+    /// Why releases couldn't be loaded, if they couldn't.
+    pub problem: Option<RepoProblem>,
+    /// Releases are being loaded for the first time.
+    pub checking: bool,
 }
 
 impl Row {
+    /// A row whose releases aren't known yet.
+    pub fn new(app: AppEntry, installed: Option<Version>) -> Self {
+        Self {
+            app,
+            installed,
+            latest: None,
+            released: "—".to_owned(),
+            job: None,
+            releases: Vec::new(),
+            problem: None,
+            checking: true,
+        }
+    }
+
+    /// Takes a releases answer: `latest` becomes the newest installable stable release.
+    pub fn set_releases(&mut self, result: Result<Vec<ReleaseInfo>, RepoProblem>) {
+        self.checking = false;
+        match result {
+            Ok(releases) => {
+                let newest = releases.iter().filter(|r| r.installable && !r.prerelease).max_by(|a, b| a.version.cmp_precedence(&b.version));
+                self.latest = newest.map(|r| r.version.clone());
+                self.released = newest.map_or_else(|| "—".to_owned(), |r| if r.published.is_empty() { "—".to_owned() } else { r.published.clone() });
+                self.releases = releases;
+                self.problem = None;
+            }
+            // No access (e.g. after signing out): what was known no longer applies.
+            Err(RepoProblem::NoAccess) => {
+                self.latest = None;
+                self.released = "—".to_owned();
+                self.releases.clear();
+                self.problem = Some(RepoProblem::NoAccess);
+            }
+            Err(problem) => {
+                // Keep what was known before (e.g. a rate limit on a later refresh).
+                self.problem = Some(problem);
+            }
+        }
+    }
+
+    /// True when `version` is a release this row can install.
+    pub fn offers(&self, version: &Version) -> bool {
+        self.releases.iter().any(|r| r.installable && r.version == *version)
+    }
+
+    /// Release notes of the newest installable release, else of the newest release.
+    pub fn notes(&self) -> Option<&ReleaseInfo> {
+        self.latest
+            .as_ref()
+            .and_then(|l| self.releases.iter().find(|r| &r.version == l))
+            .or_else(|| self.releases.first())
+    }
+
     pub fn update_state(&self) -> UpdateState {
         update_state(self.installed.as_ref(), self.latest.as_ref())
     }
@@ -58,6 +127,13 @@ impl Row {
         match self.job {
             Some(Job::Waiting) => Status::Waiting,
             Some(Job::Running { progress }) => Status::Installing(progress),
+            None if self.installed.is_none() && self.latest.is_none() && self.problem.is_some() => {
+                match self.problem {
+                    Some(RepoProblem::NoAccess) => Status::NoAccess,
+                    _ => Status::Error,
+                }
+            }
+            None if self.installed.is_none() && self.latest.is_none() && self.checking => Status::Checking,
             None => match self.update_state() {
                 UpdateState::Unavailable => Status::Unavailable,
                 UpdateState::NotInstalled { .. } => Status::NotInstalled,

@@ -36,6 +36,10 @@ Never re-propose a rejected or superseded idea without new information.
 | 2026-12-12 | Catalog public key format: 32 raw bytes as hex (not SPKI PEM) | Simpler; key rotation still needs a launcher release |
 | 2026-12-12 | ⋯ menu mirrors ArtCraft Launcher's (items, order, separators) | User showed the ArtCraft menu as the target |
 | 2026-12-12 | Pinned/hidden apps and launch arguments are per-user UI state (eframe storage), not catalog data | They are the user's choices, not the publisher's |
+| 2026-12-13 | Sign-in is optional: signed out = public repos only, signed in = also the private repos that account can read | User choice (launcher is public) |
+| 2026-12-13 | Launcher repo is public | User choice; scanned for secrets first, build paths remapped out of the exe |
+| 2026-12-13 | Device-flow client ID comes from build env `APP_SUITE_GITHUB_CLIENT_ID` (repo variable in CI); builds without it can't sign in but work signed out | Client ID is public; no secret in the binary |
+| 2026-12-13 | `catalog/**` is byte-exact in git (`.gitattributes -text`) | The signature covers exact bytes; `core.autocrlf` would break it |
 | 2026-12-12 | Catalog gets optional `website` (`https://` only, opened in the browser, never fetched) | Needed for ⋯ → Website |
 
 ## Superseded

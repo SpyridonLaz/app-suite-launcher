@@ -30,7 +30,7 @@ Toolchain: Rust stable (rustup, MSVC) + VS 2022 Build Tools (C++ workload). If `
 - Lint: `cargo clippy --workspace --all-targets -- -D warnings` · format: `cargo fmt --all`
 - Release build: `cargo build --release -p app-suite-launcher` → `target/release/app-suite-launcher.exe` (release workflow ⚠ TBD)
 
-Layout: `crates/core` (catalog, checksums, versions — pure logic), `crates/ui` (egui; `mock.rs` = placeholder data + simulated queue), `apps/launcher` (binary). `crates/native` (network, install, auth) not created yet. What apps must publish: `docs/app-contract.md`.
+Layout: `crates/core` (catalog, checksums, versions — pure logic), `crates/ui` (egui; `queue.rs` = install queue, data from the backend), `apps/launcher` (binary). `crates/native` (network, install, auth, state; `backend.rs` is the UI's only entry point), `apps/catalog-sign` (key generation + CI signing). What apps must publish: `docs/app-contract.md`.
 
 ## Analysis rules
 - Source of truth for data: the signed `catalog/apps.json` in the launcher repo (which apps exist) and each app's GitHub Releases (versions, files). Local state: `%LOCALAPPDATA%\AppSuite\state.json` [assumed path].
