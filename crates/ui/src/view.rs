@@ -637,7 +637,7 @@ fn more_menu(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Act
         let text = |t: &str| RichText::new(t).size(14.0);
         item(ui, text("Choose version"), !row.releases.is_empty() && idle, Action::ChooseVersion(id.clone()));
         item(ui, text("Release notes"), row.notes().is_some(), Action::ShowNotes(id.clone()));
-        item(ui, text("Download again"), installed && idle, Action::Reinstall(id.clone()));
+        item(ui, text("Reinstall"), installed && idle, Action::Reinstall(id.clone()));
         item(ui, text("Open"), installed && idle, Action::Open(id.clone()));
         item(ui, text("Launch options…"), true, Action::EditLaunchOptions(id.clone()));
         item(ui, text("Show in Explorer"), installed, Action::ShowInExplorer(id.clone()));

@@ -255,7 +255,7 @@ impl LauncherApp {
                 let installed = self.row(&id).filter(|r| r.job.is_none()).and_then(|r| r.installed.clone());
                 match installed {
                     Some(version) if self.row(&id).is_some_and(|r| r.offers(&version)) => {
-                        self.status_line = format!("Downloading {} {version} again.", self.name(&id));
+                        self.status_line = format!("Reinstalling {} {version}…", self.name(&id));
                         self.enqueue(&id, version);
                     }
                     Some(version) => {

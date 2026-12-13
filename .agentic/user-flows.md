@@ -12,5 +12,5 @@
 10. **Publish an app (developer):** push tag in the app repo → Actions builds zip + SHA256SUMS → Release; first time only: add an entry to `catalog/apps.json` → signed by Actions.
 11. **Pin / hide (user):** ⋯ → Pin to top (pinned apps listed first, PINNED marker) · ⋯ → Hide App → app leaves the list; toolbar HIDDEN (n) shows hidden apps faded, ⋯ → Show App brings one back. Kept between runs.
 12. **Launch options (user):** ⋯ → Launch options… → extra command-line arguments, saved per app, passed on OPEN.
-13. **Download again (user):** ⋯ → Download again → reinstalls the installed version (repair), through the queue.
+13. **Reinstall (user):** ⋯ → Reinstall → reinstalls the installed version (repair), through the queue.
 14. **Links (user):** ⋯ → Website (catalog `website`) · GitHub repository · All releases → opens the browser.
