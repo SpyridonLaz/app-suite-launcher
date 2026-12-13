@@ -13,6 +13,11 @@ pub enum Icon {
     More,
     Close,
     ArrowUpRight,
+    Settings,
+    Minimize,
+    Maximize,
+    /// Two overlapping squares: un-maximize.
+    Restore,
 }
 
 /// Paints `icon` centred in `rect`, using a box of `size` points.
@@ -66,6 +71,31 @@ pub fn paint(ui: &Ui, icon: Icon, rect: Rect, size: f32, color: Color32) {
             painter.line_segment([c + vec2(-d, -d), c + vec2(d, d)], stroke);
             painter.line_segment([c + vec2(-d, d), c + vec2(d, -d)], stroke);
         }
+        Icon::Settings => {
+            // Gear: a ring with eight teeth and a hub.
+            painter.circle_stroke(c, h * 0.55, stroke);
+            painter.circle_stroke(c, h * 0.2, stroke);
+            for i in 0..8 {
+                let a = (i as f32) * std::f32::consts::FRAC_PI_4;
+                let dir = vec2(a.cos(), a.sin());
+                painter.line_segment([c + dir * h * 0.55, c + dir * h * 0.9], Stroke::new(2.4, color));
+            }
+        }
+        Icon::Minimize => {
+            painter.line_segment([c + vec2(-h * 0.5, 0.0), c + vec2(h * 0.5, 0.0)], Stroke::new(1.0, color));
+        }
+        Icon::Maximize => {
+            let r = Rect::from_center_size(c, Vec2::splat(h));
+            painter.rect_stroke(r, 0.0, Stroke::new(1.0, color), egui::StrokeKind::Inside);
+        }
+        Icon::Restore => {
+            let s = h * 0.8;
+            let front = Rect::from_min_size(c + vec2(-h * 0.5, -h * 0.3), Vec2::splat(s));
+            painter.rect_stroke(front, 0.0, Stroke::new(1.0, color), egui::StrokeKind::Inside);
+            let back = front.translate(vec2(h * 0.25, -h * 0.25));
+            painter.line_segment([back.left_top(), back.right_top()], Stroke::new(1.0, color));
+            painter.line_segment([back.right_top(), back.right_bottom()], Stroke::new(1.0, color));
+        }
         Icon::ArrowUpRight => {
             let d = h * 0.6;
             let tip = c + vec2(d, -d);
@@ -79,12 +109,11 @@ pub fn paint(ui: &Ui, icon: Icon, rect: Rect, size: f32, color: Color32) {
 /// A square button with an icon. `selected` draws it filled (view toggles); `framed` adds a border.
 pub fn button(ui: &mut Ui, icon: Icon, side: f32, selected: bool, framed: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
+    let t = ui.ctx().animate_bool_with_time(response.id.with("hover"), response.hovered(), theme::HOVER_FADE);
     let (fill, fg) = if selected {
         (theme::BUTTON_SOLID, theme::BUTTON_SOLID_TEXT)
-    } else if response.hovered() {
-        (theme::SURFACE_HOVER, theme::TEXT)
     } else {
-        (Color32::TRANSPARENT, theme::TEXT)
+        (Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, t), theme::TEXT)
     };
     ui.painter().rect_filled(rect, 0.0, fill);
     if framed && !selected {

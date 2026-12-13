@@ -231,7 +231,9 @@ fn storage_that_redirects_again_still_never_sees_the_token() {
 
 #[test]
 fn redirect_to_plain_http_elsewhere_is_refused() {
-    for location in ["http://example.com/file", "ftp://example.com/file", "file:///C:/x", "//example.com/x", "/relative"] {
+    for location in
+        ["http://example.com/file", "ftp://example.com/file", "file:///C:/x", "//example.com/x", "/relative"]
+    {
         let server = Server::start();
         server.route(&asset_path(5), Reply::redirect(302, location));
         let client = Client::with_base(&server.base(), Some("tok".into()));

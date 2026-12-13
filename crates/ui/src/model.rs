@@ -85,9 +85,15 @@ impl Row {
         self.checking = false;
         match result {
             Ok(releases) => {
-                let newest = releases.iter().filter(|r| r.installable && !r.prerelease).max_by(|a, b| a.version.cmp_precedence(&b.version));
+                let newest = releases
+                    .iter()
+                    .filter(|r| r.installable && !r.prerelease)
+                    .max_by(|a, b| a.version.cmp_precedence(&b.version));
                 self.latest = newest.map(|r| r.version.clone());
-                self.released = newest.map_or_else(|| "—".to_owned(), |r| if r.published.is_empty() { "—".to_owned() } else { r.published.clone() });
+                self.released = newest.map_or_else(
+                    || "—".to_owned(),
+                    |r| if r.published.is_empty() { "—".to_owned() } else { r.published.clone() },
+                );
                 self.releases = releases;
                 self.problem = None;
             }
@@ -127,12 +133,10 @@ impl Row {
         match self.job {
             Some(Job::Waiting) => Status::Waiting,
             Some(Job::Running { progress }) => Status::Installing(progress),
-            None if self.installed.is_none() && self.latest.is_none() && self.problem.is_some() => {
-                match self.problem {
-                    Some(RepoProblem::NoAccess) => Status::NoAccess,
-                    _ => Status::Error,
-                }
-            }
+            None if self.installed.is_none() && self.latest.is_none() && self.problem.is_some() => match self.problem {
+                Some(RepoProblem::NoAccess) => Status::NoAccess,
+                _ => Status::Error,
+            },
             None if self.installed.is_none() && self.latest.is_none() && self.checking => Status::Checking,
             None => match self.update_state() {
                 UpdateState::Unavailable => Status::Unavailable,
@@ -230,4 +234,13 @@ pub fn display_order(rows: &[Row], prefs: &LibraryPrefs, show_hidden: bool, quer
         (0..rows.len()).filter(shown).partition(|&i| prefs.is_pinned(&rows[i].app.id));
     pinned.extend(rest);
     pinned
+}
+
+/// "just now", "1 min ago", "5 min ago", "2 h ago" for the footer's "Checked …".
+pub fn checked_ago(seconds: u64) -> String {
+    match seconds {
+        0..60 => "just now".to_owned(),
+        60..3600 => format!("{} min ago", seconds / 60),
+        _ => format!("{} h ago", seconds / 3600),
+    }
 }

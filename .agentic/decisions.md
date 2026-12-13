@@ -43,6 +43,8 @@ Never re-propose a rejected or superseded idea without new information.
 | 2026-12-13 | `catalog/**` is byte-exact in git (`.gitattributes -text`) | The signature covers exact bytes; `core.autocrlf` would break it |
 | 2026-12-13 | Launcher ships a per-user installer (Inno Setup `setup.exe`, no admin) next to the portable zip | User request ("installable like other programs") |
 | 2026-12-13 | Launcher icon: monogram **F** in a square frame, blue middle arm (concept 3 of 10) | User choice |
+| 2026-12-13 | Live catalog served from an orphan `catalog` branch (list + signature in one CI commit); main keeps the source and the bundled copy | User asked for a dedicated branch; also ends the window where main had a new list but the old signature |
+| 2026-12-13 | Look matches ArtCraft Launcher 0.20.8 exactly: its palette, Inter/Archivo/Geist Mono (OFL, bundled), its card hover (wash, top rule, icon rise; no card lift, no glow) | User: "colours, fonts, effects not the same, I want them the same"
 | 2026-12-12 | Catalog gets optional `website` (`https://` only, opened in the browser, never fetched) | Needed for ⋯ → Website |
 
 ## Superseded

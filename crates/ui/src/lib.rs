@@ -13,7 +13,7 @@ use std::sync::mpsc::Receiver;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use suite_core::AppEntry;
-use suite_native::{Backend, Command, Event, Paths, Stage};
+use suite_native::{Backend, Command, Event, LAUNCHER_VERSION, Paths, Stage};
 
 use crate::model::{LibraryPrefs, Row};
 use crate::queue::{Cancelled, InstallQueue};
@@ -60,6 +60,9 @@ pub(crate) enum Action {
     LauncherUpdate,
     /// Start the updated launcher and close this one.
     RestartLauncher,
+    /// Look for a newer launcher release now ("Check for updates" in Settings).
+    CheckLauncher,
+    OpenSettings,
     SignIn,
     CancelSignIn,
     SignOut,
@@ -72,6 +75,17 @@ pub(crate) enum Dialog {
     Versions(String),
     ConfirmUninstall(String),
     LaunchOptions { id: String, text: String },
+    Settings,
+}
+
+/// The last "Check for updates" asked from Settings. A newer release found shows as `launcher_update`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum LauncherCheck {
+    #[default]
+    NotChecked,
+    Checking,
+    UpToDate,
+    Failed(String),
 }
 
 /// GitHub sign-in, shown in the title bar.
@@ -114,12 +128,15 @@ pub struct LauncherApp {
     view: ViewMode,
     show_hidden: bool,
     launcher_update: Option<LauncherUpdate>,
+    launcher_check: LauncherCheck,
     account: Account,
     dialog: Option<Dialog>,
     /// One-line feedback at the bottom.
     status_line: String,
     /// The catalog hasn't arrived yet.
     loading: bool,
+    /// When the app list last arrived (footer: "Checked 3 min ago").
+    last_checked: Option<std::time::Instant>,
 }
 
 impl LauncherApp {
@@ -144,10 +161,12 @@ impl LauncherApp {
             view: persisted.view,
             show_hidden: false,
             launcher_update: None,
+            launcher_check: LauncherCheck::NotChecked,
             account,
             dialog: None,
             status_line: "Loading the app list…".to_owned(),
             loading: true,
+            last_checked: None,
         }
     }
 
@@ -167,6 +186,21 @@ impl LauncherApp {
             Err(e) => {
                 self.status_line = format!("Couldn't restart ({e}). The update starts next time you open the launcher.")
             }
+        }
+    }
+
+    /// An update of the launcher is downloading or done (the banner must not be replaced).
+    fn launcher_update_busy(&self) -> bool {
+        matches!(self.launcher_update.as_ref().map(|u| &u.state), Some(UpdateState::Working(_) | UpdateState::Ready(_)))
+    }
+
+    /// Stops offering a launcher update that GitHub no longer lists.
+    fn drop_offered_update(&mut self) {
+        if matches!(
+            self.launcher_update.as_ref().map(|u| &u.state),
+            Some(UpdateState::Available | UpdateState::Failed(_))
+        ) {
+            self.launcher_update = None;
         }
     }
 
@@ -295,6 +329,14 @@ impl LauncherApp {
             }
             // Handled in `ui()`, which can close the window.
             Action::RestartLauncher => {}
+            Action::OpenSettings => self.dialog = Some(Dialog::Settings),
+            Action::CheckLauncher => {
+                if self.launcher_check != LauncherCheck::Checking {
+                    self.launcher_check = LauncherCheck::Checking;
+                    self.status_line = "Checking for a newer App Suite Launcher…".to_owned();
+                    self.backend.send(Command::CheckLauncher);
+                }
+            }
             Action::SignIn => {
                 self.status_line = "Starting GitHub sign-in…".to_owned();
                 self.backend.send(Command::SignIn);
@@ -316,6 +358,10 @@ impl LauncherApp {
             Event::Library { apps, installed, catalog_warning } => {
                 self.set_library(apps, &installed);
                 self.loading = false;
+                // Only a real answer from GitHub counts as "checked" (not the saved or built-in list).
+                if catalog_warning.is_none() {
+                    self.last_checked = Some(std::time::Instant::now());
+                }
                 self.status_line = catalog_warning.unwrap_or_else(|| "App list up to date.".to_owned());
             }
             Event::Releases { id, result } => {
@@ -324,14 +370,35 @@ impl LauncherApp {
                 }
             }
             Event::LauncherUpdate { version, notes } => {
+                // A newer release supersedes any earlier "latest" or "couldn't check" answer.
+                let was_checking = std::mem::take(&mut self.launcher_check) == LauncherCheck::Checking;
                 // A refresh mid-update (or after it) mustn't reset the banner.
                 let busy = matches!(
                     self.launcher_update.as_ref().map(|u| &u.state),
                     Some(UpdateState::Working(_) | UpdateState::Ready(_))
                 );
                 if !busy {
+                    if was_checking {
+                        self.status_line = format!("App Suite Launcher {version} is available.");
+                    }
                     self.launcher_update = Some(LauncherUpdate { version, notes, state: UpdateState::Available });
                 }
+            }
+            Event::NoLauncherUpdate => self.drop_offered_update(),
+            Event::LauncherUpToDate => {
+                if self.launcher_update_busy() {
+                    // Mid-download: keep "Downloading…"; the running update decides the outcome.
+                    self.launcher_check = LauncherCheck::NotChecked;
+                    return None;
+                }
+                self.launcher_check = LauncherCheck::UpToDate;
+                // A release offered earlier is gone (withdrawn or made a draft): stop offering it.
+                self.drop_offered_update();
+                self.status_line = format!("App Suite Launcher {LAUNCHER_VERSION} is the latest version.");
+            }
+            Event::LauncherCheckFailed(error) => {
+                self.status_line = format!("Couldn't check for launcher updates: {error}");
+                self.launcher_check = LauncherCheck::Failed(error);
             }
             Event::LauncherUpdateProgress { stage, fraction } => {
                 if let Some(update) = &mut self.launcher_update {

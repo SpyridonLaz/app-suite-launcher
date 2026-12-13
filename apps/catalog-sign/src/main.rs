@@ -34,16 +34,20 @@ fn keygen(public_out: &str, private_out: &str) -> Result<(), String> {
     if std::path::Path::new(private_out).exists() {
         return Err(format!("{private_out} already exists; refusing to overwrite a private key"));
     }
-    std::fs::write(public_out, format!("{}\n", hex::encode(key.verifying_key().to_bytes()))).map_err(|e| e.to_string())?;
+    std::fs::write(public_out, format!("{}\n", hex::encode(key.verifying_key().to_bytes())))
+        .map_err(|e| e.to_string())?;
     std::fs::write(private_out, hex::encode(seed)).map_err(|e| e.to_string())?;
-    eprintln!("public key → {public_out}\nprivate key → {private_out} (add it as the CATALOG_SIGNING_KEY secret, then delete it)");
+    eprintln!(
+        "public key → {public_out}\nprivate key → {private_out} (add it as the CATALOG_SIGNING_KEY secret, then delete it)"
+    );
     Ok(())
 }
 
 fn sign(catalog: &str, signature_out: &str) -> Result<(), String> {
     let secret = std::env::var("CATALOG_SIGNING_KEY").map_err(|_| "CATALOG_SIGNING_KEY is not set".to_owned())?;
     let mut seed = [0u8; 32];
-    hex::decode_to_slice(secret.trim(), &mut seed).map_err(|_| "CATALOG_SIGNING_KEY must be 64 hex characters".to_owned())?;
+    hex::decode_to_slice(secret.trim(), &mut seed)
+        .map_err(|_| "CATALOG_SIGNING_KEY must be 64 hex characters".to_owned())?;
     let key = SigningKey::from_bytes(&seed);
     let bytes = std::fs::read(catalog).map_err(|e| format!("{catalog}: {e}"))?;
     let signature = BASE64.encode(key.sign(&bytes).to_bytes());

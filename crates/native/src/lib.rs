@@ -12,10 +12,13 @@ pub mod paths;
 pub mod self_update;
 pub mod state;
 
-pub use backend::{Backend, Command, Event, ReleaseInfo, RepoProblem, Stage};
+pub use backend::{Backend, Command, Event, ReleaseInfo, RepoProblem, Stage, newest_launcher_release};
 pub use paths::Paths;
 
 /// The launcher's own repository: home of the catalog and of the launcher's releases.
 pub const LAUNCHER_REPO: &str = "SpyridonLaz/app-suite-launcher";
-/// Branch the catalog is read from.
-pub const CATALOG_BRANCH: &str = "main";
+/// Branch the catalog is read from: CI publishes the signed list and its signature there together
+/// (`.github/workflows/sign-catalog.yml`); `catalog/apps.json` on main is the source.
+pub const CATALOG_BRANCH: &str = "catalog";
+/// The running launcher's own version (the workspace version, shared by every crate).
+pub const LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");

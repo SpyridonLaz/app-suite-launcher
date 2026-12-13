@@ -11,6 +11,8 @@ fn main() -> eframe::Result {
             .with_title("App Suite Launcher")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 500.0])
+            // The launcher draws its own title bar (view.rs → title_bar), like ArtCraft's.
+            .with_decorations(false)
             .with_icon(icon),
         ..Default::default()
     };

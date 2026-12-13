@@ -9,7 +9,7 @@ use egui::{
 use crate::icons::{self, Icon};
 use crate::model::{Job, LibraryPrefs, Row, Status, display_order, updatable_count};
 use crate::theme::{self, caps, mono};
-use crate::{Account, Action, Dialog, LauncherApp, UpdateState, ViewMode};
+use crate::{Account, Action, Dialog, LauncherApp, LauncherCheck, UpdateState, ViewMode};
 
 const ROW_HEIGHT: f32 = 80.0;
 const ICON_SIZE: f32 = 44.0;
@@ -18,8 +18,12 @@ const COL_VERSION: f32 = 190.0;
 const COL_DATE: f32 = 130.0;
 const COL_PUBLISHER: f32 = 110.0;
 const COL_ACTIONS: f32 = 250.0;
-const CARD_WIDTH: f32 = 300.0;
-const CARD_HEIGHT: f32 = 190.0;
+const CARD_MIN_WIDTH: f32 = 320.0;
+const CARD_HEIGHT: f32 = 280.0;
+/// The card's top strip (version · GITHUB ↗) and the padding inside a card (ArtCraft 0.20.8).
+const CARD_STRIP: f32 = 40.0;
+const CARD_PAD: f32 = 20.0;
+const CARD_ICON: f32 = 56.0;
 
 pub(crate) fn draw(root: &mut Ui, app: &mut LauncherApp, actions: &mut Vec<Action>) {
     let ctx = root.ctx().clone();
@@ -27,12 +31,7 @@ pub(crate) fn draw(root: &mut Ui, app: &mut LauncherApp, actions: &mut Vec<Actio
     if app.launcher_update.is_some() {
         banner(root, app, actions);
     }
-    egui::Panel::bottom("status").frame(Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(16, 6))).show(
-        root,
-        |ui| {
-            ui.label(RichText::new(&app.status_line).small().color(theme::TEXT_MUTED));
-        },
-    );
+    footer(root, app);
     egui::CentralPanel::default().frame(Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(16, 12))).show(
         root,
         |ui| {
@@ -64,19 +63,186 @@ pub(crate) fn draw(root: &mut Ui, app: &mut LauncherApp, actions: &mut Vec<Actio
         },
     );
     dialogs(&ctx, app, actions);
+    resize_edges(&ctx);
 }
 
-fn title_bar(root: &mut Ui, app: &LauncherApp, actions: &mut Vec<Action>) {
-    egui::Panel::top("title")
-        .frame(Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(16, 10)).stroke(theme::border()))
+/// Bottom bar: the last message on the left, "CHECKED 3 MIN AGO · USING GITHUB" on the right.
+fn footer(root: &mut Ui, app: &LauncherApp) {
+    egui::Panel::bottom("status")
+        .frame(Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(16, 8)).stroke(theme::border()))
         .show(root, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("APP SUITE").size(20.0).strong().extra_letter_spacing(2.0));
-                ui.add_space(12.0);
-                ui.label(caps("Launcher", 11.0).color(theme::TEXT_MUTED));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| account(ui, &app.account, actions));
+                ui.label(RichText::new(&app.status_line).small().color(theme::TEXT_MUTED));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some(at) = app.last_checked {
+                        let secs = at.elapsed().as_secs();
+                        ui.label(
+                            caps(&format!("Checked {} · using GitHub", crate::model::checked_ago(secs)), 10.0)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        // Keeps "N min ago" current while nothing else repaints.
+                        ui.ctx().request_repaint_after(std::time::Duration::from_secs(30));
+                    }
+                });
             });
         });
+}
+
+const TITLE_HEIGHT: f32 = 44.0;
+/// How close to the window edge the pointer must be to resize (the window has no Windows frame).
+const RESIZE_MARGIN: f32 = 6.0;
+
+/// One custom bar, like ArtCraft's: wordmark · LAUNCHER · version, then sign-in · settings ·
+/// minimize / maximize / close. Drag it to move the window, double-click it to maximize.
+fn title_bar(root: &mut Ui, app: &LauncherApp, actions: &mut Vec<Action>) {
+    egui::Panel::top("title")
+        .frame(
+            Frame::new()
+                .fill(theme::BG)
+                .inner_margin(Margin { left: 16, right: 0, top: 0, bottom: 0 })
+                .stroke(theme::border()),
+        )
+        .show(root, |ui| {
+            ui.set_height(TITLE_HEIGHT);
+            let ctx = ui.ctx().clone();
+            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            // Labels mustn't take the press: the whole bar (bar the buttons) moves the window.
+            ui.style_mut().interaction.selectable_labels = false;
+            // Registered first, so every widget drawn after it sits on top and gets the clicks.
+            // Covers the panel's left margin too.
+            let bar_rect = ui.max_rect().with_min_x(ui.max_rect().left() - 16.0);
+            let bar = ui.interact(bar_rect, ui.scope_id().with("drag"), Sense::click_and_drag());
+            let controls = ui
+                .horizontal_centered(|ui| {
+                    ui.label(theme::display_text("APP SUITE", 18.0).color(theme::TEXT_STRONG).extra_letter_spacing(1.2));
+                    ui.add_space(14.0);
+                    let (line, _) = ui.allocate_exact_size(vec2(1.0, TITLE_HEIGHT), Sense::hover());
+                    ui.painter().vline(line.center().x, line.y_range(), theme::border());
+                    ui.add_space(14.0);
+                    ui.label(caps("Launcher", 11.0).color(theme::TEXT_MUTED));
+                    ui.add_space(4.0);
+                    ui.label(mono(format!("v{}", suite_native::LAUNCHER_VERSION), 11.0).color(theme::TEXT_MUTED));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        if window_button(ui, Icon::Close, true).on_hover_text("Close").clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        let (icon, hint) =
+                            if maximized { (Icon::Restore, "Restore") } else { (Icon::Maximize, "Maximize") };
+                        if window_button(ui, icon, false).on_hover_text(hint).clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                        }
+                        if window_button(ui, Icon::Minimize, false).on_hover_text("Minimize").clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
+                        let (line, _) = ui.allocate_exact_size(vec2(1.0, TITLE_HEIGHT), Sense::hover());
+                        ui.painter().vline(line.center().x, line.y_range(), theme::border());
+                        let (gear_rect, _) =
+                            ui.allocate_exact_size(vec2(TITLE_HEIGHT + 4.0, TITLE_HEIGHT), Sense::hover());
+                        let gear = ui
+                            .scope_builder(
+                                UiBuilder::new()
+                                    .max_rect(gear_rect)
+                                    .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+                                |ui| icons::button(ui, Icon::Settings, 34.0, false, false),
+                            )
+                            .inner;
+                        if gear.on_hover_text("Settings").clicked() {
+                            actions.push(Action::OpenSettings);
+                        }
+                        let (line, _) = ui.allocate_exact_size(vec2(1.0, TITLE_HEIGHT), Sense::hover());
+                        ui.painter().vline(line.center().x, line.y_range(), theme::border());
+                        ui.add_space(12.0);
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        account(ui, &app.account, actions);
+                        ui.min_rect()
+                    })
+                    .inner
+                })
+                .inner;
+            // Decided after drawing, when the buttons' area is known: a press on a button
+            // (sign-in, settings, minimize, maximize, close) must click it, not move the window.
+            let over_controls = ctx.pointer_interact_pos().is_some_and(|p| controls.contains(p));
+            if !over_controls {
+                if bar.double_clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                } else if bar.is_pointer_button_down_on() && resize_zone(&ctx).is_none() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+            }
+        });
+}
+
+/// Minimize / maximize / close: full bar height, fading fill on hover (close turns red).
+fn window_button(ui: &mut Ui, icon: Icon, close: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(46.0, TITLE_HEIGHT), Sense::click());
+    let t = ui.ctx().animate_bool_with_time(response.id.with("hover"), response.hovered(), theme::HOVER_FADE);
+    let (fill, fg) = if close {
+        (Color32::TRANSPARENT.lerp_to_gamma(theme::CLOSE_HOVER, t), theme::TEXT.lerp_to_gamma(Color32::WHITE, t))
+    } else {
+        (Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE_HOVER, t), theme::TEXT)
+    };
+    ui.painter().rect_filled(rect, 0.0, fill);
+    icons::paint(ui, icon, rect, 12.0, fg);
+    response
+}
+
+/// Which window edge the pointer is on, if any (none while maximized).
+fn resize_zone(ctx: &egui::Context) -> Option<(egui::ResizeDirection, egui::CursorIcon)> {
+    use egui::{CursorIcon as C, ResizeDirection as D};
+    if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+        return None;
+    }
+    let pos = ctx.input(|i| i.pointer.hover_pos())?;
+    let r = ctx.viewport_rect();
+    let left = pos.x - r.left() < RESIZE_MARGIN;
+    let right = r.right() - pos.x < RESIZE_MARGIN;
+    let top = pos.y - r.top() < RESIZE_MARGIN;
+    let bottom = r.bottom() - pos.y < RESIZE_MARGIN;
+    match (left, right, top, bottom) {
+        (true, _, true, _) => Some((D::NorthWest, C::ResizeNwSe)),
+        (_, true, true, _) => Some((D::NorthEast, C::ResizeNeSw)),
+        (true, _, _, true) => Some((D::SouthWest, C::ResizeNeSw)),
+        (_, true, _, true) => Some((D::SouthEast, C::ResizeNwSe)),
+        (true, ..) => Some((D::West, C::ResizeHorizontal)),
+        (_, true, ..) => Some((D::East, C::ResizeHorizontal)),
+        (_, _, true, _) => Some((D::North, C::ResizeVertical)),
+        (_, _, _, true) => Some((D::South, C::ResizeVertical)),
+        _ => None,
+    }
+}
+
+/// Resizing from the window edges, which Windows doesn't do for a window without its frame.
+fn resize_edges(ctx: &egui::Context) {
+    if let Some((direction, cursor)) = resize_zone(ctx) {
+        ctx.set_cursor_icon(cursor);
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+        }
+    }
+}
+
+/// One line under the launcher version in Settings: what the last check found, or the update's progress.
+fn launcher_check_note(app: &LauncherApp) -> (String, Color32) {
+    if let Some(update) = &app.launcher_update {
+        let v = &update.version;
+        return match &update.state {
+            UpdateState::Available => (format!("Version {v} is available."), theme::BADGE_UPDATE),
+            UpdateState::Working(f) => (format!("Updating to {v}… {:.0}%", f * 100.0), theme::TEXT_MUTED),
+            UpdateState::Ready(_) => {
+                (format!("{v} is installed. It starts next time you open the launcher."), theme::TEXT)
+            }
+            UpdateState::Failed(e) => (format!("Couldn't update to {v}: {e}"), theme::DANGER),
+        };
+    }
+    match &app.launcher_check {
+        LauncherCheck::NotChecked => {
+            ("Updates are checked each time the launcher starts.".to_owned(), theme::TEXT_MUTED)
+        }
+        LauncherCheck::Checking => ("Checking GitHub for a newer version…".to_owned(), theme::TEXT_MUTED),
+        LauncherCheck::UpToDate => ("You have the latest version.".to_owned(), theme::TEXT),
+        LauncherCheck::Failed(e) => (format!("Couldn't check: {e}"), theme::DANGER),
+    }
 }
 
 /// Sign-in state, right side of the title bar (laid out right to left).
@@ -247,9 +413,17 @@ fn list_row(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Acti
 
 fn list_row_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Action>) {
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::hover());
-    if response.hovered() {
-        ui.painter().rect_filled(rect, 0.0, theme::SURFACE);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::hover());
+    let t = ui.ctx().animate_bool_with_time(
+        ui.scope_id().with(("row-hover", &row.app.id)),
+        ui.rect_contains_pointer(rect),
+        theme::HOVER_FADE,
+    );
+    if t > 0.0 {
+        ui.painter().rect_filled(rect, 0.0, theme::BG.lerp_to_gamma(theme::SUNKEN, t));
+        let bar =
+            Rect::from_min_size(rect.min, vec2(3.0, ROW_HEIGHT * t)).translate(vec2(0.0, ROW_HEIGHT * (1.0 - t) / 2.0));
+        ui.painter().rect_filled(bar, 0.0, theme::app_color(row.app.color));
     }
     ui.painter().hline(rect.x_range(), rect.top(), theme::border());
 
@@ -291,7 +465,7 @@ fn list_row_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Ve
 /// Name in the app's colour, with a PINNED / HIDDEN marker.
 fn app_title(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(&row.app.name).size(17.0).strong().color(theme::app_color(row.app.color)));
+        ui.label(theme::display_text(&row.app.name, 17.0).color(theme::app_color(row.app.color)));
         if prefs.is_pinned(&row.app.id) {
             ui.label(caps("Pinned", 9.0).color(theme::TEXT_MUTED));
         }
@@ -307,13 +481,19 @@ fn cell(ui: &mut Ui, rect: Rect, add: impl FnOnce(&mut Ui)) {
 
 fn app_icon(ui: &mut Ui, row: &Row) {
     let (rect, _) = ui.allocate_exact_size(vec2(ICON_SIZE, ICON_SIZE), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(8), theme::app_color(row.app.color));
+    paint_app_icon(ui, row, rect, theme::app_color(row.app.color));
+}
+
+/// The app's letter icon in `rect`, filled with `fill`.
+fn paint_app_icon(ui: &Ui, row: &Row, rect: Rect, fill: Color32) {
+    let radius = (rect.width() * 0.21).round() as u8;
+    ui.painter().rect_filled(rect, CornerRadius::same(radius), fill);
     let initial = row.app.name.chars().next().unwrap_or('?').to_uppercase().to_string();
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
         initial,
-        FontId::proportional(22.0),
+        FontId::new(rect.width() * 0.5, theme::display()),
         theme::BUTTON_SOLID_TEXT,
     );
 }
@@ -325,12 +505,34 @@ fn status_badge(ui: &mut Ui, status: Status) {
         Status::NoAccess | Status::Error => theme::DANGER,
         _ => theme::BADGE_INSTALLED,
     };
-    // Painted at its own size: a Frame here would stretch to the row height.
-    let galley = ui.painter().layout_no_wrap(status.label().to_uppercase(), FontId::proportional(10.0), color);
-    let padding = vec2(7.0, 4.0);
-    let (rect, _) = ui.allocate_exact_size(galley.size() + padding * 2.0, Sense::hover());
-    ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, color.gamma_multiply(0.5)), egui::StrokeKind::Inside);
-    ui.painter().galley(rect.min + padding, galley, color);
+    badge(ui, status.label(), color);
+}
+
+/// A small square badge: 10px upper-case mono in `color` on the sunken fill with a hairline.
+/// Painted at its own size: a Frame here would stretch to the row height.
+fn badge(ui: &mut Ui, text: &str, color: Color32) {
+    let galley = badge_galley(ui, text, color);
+    let (rect, _) = ui.allocate_exact_size(vec2(galley.size().x + 12.0, 20.0), Sense::hover());
+    ui.painter().rect(rect, 0.0, theme::SUNKEN, theme::border(), egui::StrokeKind::Inside);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
+}
+
+fn badge_galley(ui: &Ui, text: &str, color: Color32) -> std::sync::Arc<egui::Galley> {
+    let job = egui::text::LayoutJob::single_section(
+        text.to_uppercase(),
+        egui::TextFormat {
+            font_id: FontId::new(10.0, theme::mono_medium()),
+            color,
+            extra_letter_spacing: 1.0,
+            ..Default::default()
+        },
+    );
+    ui.painter().layout_job(job)
+}
+
+/// Width `badge` takes.
+fn badge_width(ui: &Ui, text: &str) -> f32 {
+    badge_galley(ui, text, Color32::WHITE).size().x + 12.0
 }
 
 fn version_label(ui: &mut Ui, row: &Row) {
@@ -362,8 +564,15 @@ fn row_actions(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<A
                 Job::Waiting => ("Waiting for another app…", 0.0),
                 Job::Running { progress } => ("Installing…", progress),
             };
+            // Glides to each new value instead of jumping.
+            let anim = ui.scope_id().with(("progress", id));
+            let shown = ui.ctx().animate_value_with_time(anim, progress, 0.3);
+            // A new job starts from its own value, not glides back down from the last one's 100%.
+            let progress =
+                if shown > progress + 0.001 { ui.ctx().animate_value_with_time(anim, progress, 0.0) } else { shown };
             ui.vertical(|ui| {
-                ui.add_space(22.0);
+                // Centres label + bar: 22 in an 80px list row, none in a card's 36px button row.
+                ui.add_space(((ui.available_height() - 36.0) / 2.0).max(0.0));
                 ui.label(RichText::new(text).color(theme::TEXT_MUTED));
                 ui.add(ProgressBar::new(progress).desired_width(width - 8.0).desired_height(3.0).fill(theme::ACCENT));
             });
@@ -452,20 +661,32 @@ fn more_menu(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Act
     });
 }
 
+/// 0..=1: how far the hover fade of the widget `ui` adds next has got (it was hovered last frame).
+fn next_hover(ui: &Ui) -> f32 {
+    let id = ui.next_auto_id();
+    let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered() && r.enabled());
+    ui.ctx().animate_bool_with_time(id.with("hover"), hovered, theme::HOVER_FADE)
+}
+
+/// ArtCraft's primary button: solid white, dimming a little on hover.
 fn solid_button(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
+    let t = next_hover(ui);
     ui.add(
-        Button::new(caps(text, 12.0).color(theme::BUTTON_SOLID_TEXT))
-            .fill(theme::BUTTON_SOLID)
-            .min_size(vec2(width, 36.0)),
+        Button::new(theme::button_caps(text).color(theme::BUTTON_SOLID_TEXT))
+            .fill(theme::BUTTON_SOLID.gamma_multiply(1.0 - 0.2 * t))
+            .stroke(Stroke::NONE)
+            .min_size(vec2(width, theme::CONTROL_H)),
     )
 }
 
+/// ArtCraft's secondary button: outlined, filling in white (inverted) on hover.
 fn outline_button(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
+    let t = next_hover(ui);
     ui.add(
-        Button::new(caps(text, 12.0))
-            .fill(Color32::TRANSPARENT)
-            .stroke(Stroke::new(1.0, theme::TEXT_MUTED))
-            .min_size(vec2(width, 36.0)),
+        Button::new(theme::button_caps(text).color(theme::TEXT.lerp_to_gamma(theme::BUTTON_SOLID_TEXT, t)))
+            .fill(theme::BG.lerp_to_gamma(theme::BUTTON_SOLID, t))
+            .stroke(Stroke::new(1.0, theme::BORDER_STRONG.lerp_to_gamma(theme::BUTTON_SOLID, t)))
+            .min_size(vec2(width, theme::CONTROL_H)),
     )
 }
 
@@ -476,45 +697,186 @@ fn chip(ui: &mut Ui, text: &str, fill: Color32, color: Color32) {
         .show(ui, |ui| ui.label(caps(text, 11.0).color(color)));
 }
 
+/// Edge-to-edge cards sharing 1px lines, as many columns as fit (ArtCraft's grid).
 fn grid(ui: &mut Ui, rows: &[Row], prefs: &LibraryPrefs, visible: &[usize], actions: &mut Vec<Action>) {
     // Explicit rows: `horizontal_wrapped` doesn't wrap framed cards and centres them unevenly.
-    const GAP: f32 = 12.0;
-    let columns = (((ui.available_width() + GAP) / (CARD_WIDTH + GAP)).floor() as usize).max(1);
+    let width = ui.available_width();
+    let columns = ((width / CARD_MIN_WIDTH).floor() as usize).max(1);
+    // Neighbours overlap by one point so they share a hairline.
+    let card_width = ((width + columns as f32 - 1.0) / columns as f32).floor();
+    ui.spacing_mut().item_spacing = vec2(-1.0, -1.0);
     for chunk in visible.chunks(columns) {
-        ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
-            ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+        ui.horizontal(|ui| {
             for &i in chunk {
-                card(ui, &rows[i], prefs, actions);
+                card(ui, &rows[i], prefs, actions, card_width);
             }
         });
-        ui.add_space(GAP);
     }
+    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+    ui.add_space(8.0);
 }
 
-fn card(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Action>) {
-    faded_if_hidden(ui, row, prefs, |ui| card_inner(ui, row, prefs, actions));
+fn card(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Action>, width: f32) {
+    faded_if_hidden(ui, row, prefs, |ui| card_inner(ui, row, prefs, actions, width));
 }
 
-fn card_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Action>) {
-    Frame::new().fill(theme::SURFACE).stroke(theme::border()).inner_margin(Margin::same(14)).show(ui, |ui| {
-        ui.set_width(CARD_WIDTH - 28.0);
-        ui.set_height(CARD_HEIGHT - 28.0);
-        ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                app_icon(ui, row);
-                ui.with_layout(Layout::right_to_left(Align::Min), |ui| status_badge(ui, row.status()));
+/// One card, as ArtCraft 0.20.8 draws it. On hover, over `theme::CARD_FADE`: a faint wash of the
+/// app's colour, a 2px rule in that colour wiping in from the left along the top, and the icon
+/// rising 4px over a soft black shadow. The card itself stays put and nothing glows. An app that
+/// isn't installed is drawn in greys until the pointer is over it.
+fn card_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Action>, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, CARD_HEIGHT), Sense::hover());
+    // The grid lays cards out overlapping; their contents use the normal spacing.
+    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+    let hovered = ui.rect_contains_pointer(rect);
+    let t = ui.ctx().animate_bool_with_time(ui.scope_id().with(("card-hover", &row.app.id)), hovered, theme::CARD_FADE);
+    let installed = row.installed.is_some();
+    let app_colour = theme::app_color(row.app.color);
+    let accent = if installed { app_colour } else { theme::TEXT_MUTED.lerp_to_gamma(app_colour, t) };
+    let painter = ui.painter().clone();
+
+    painter.rect(rect, 0.0, theme::BG.lerp_to_gamma(app_colour, 0.05 * t), theme::border(), egui::StrokeKind::Inside);
+    if t > 0.0 {
+        let inside = rect.shrink(1.0);
+        painter.rect_filled(Rect::from_min_size(inside.min, vec2(inside.width() * t, 2.0)), 0.0, accent);
+    }
+
+    // Top strip: version in the app's colour · GITHUB ↗.
+    let strip = Rect::from_min_size(rect.min, vec2(rect.width(), CARD_STRIP));
+    painter.hline(strip.x_range(), strip.bottom() - 0.5, theme::border());
+    let clip = rect.intersect(ui.clip_rect());
+    in_card(
+        ui,
+        (&row.app.id, "strip"),
+        strip.shrink2(vec2(CARD_PAD, 0.0)),
+        Layout::left_to_right(Align::Center),
+        clip,
+        |ui| {
+            card_version(ui, row, if installed || t > 0.5 { accent } else { theme::TEXT_MUTED });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let url = format!("https://github.com/{}", row.app.repo);
+                let hover = next_hover(ui);
+                let colour = theme::TEXT_MUTED.lerp_to_gamma(theme::TEXT_STRONG, hover);
+                let link = ui
+                    .add(Button::new(caps("GitHub ↗", theme::HUD_SIZE).color(colour)).frame(false))
+                    .on_hover_text(&url)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if link.clicked() {
+                    actions.push(Action::OpenUrl(url));
+                }
             });
+        },
+    );
+
+    // Body: icon beside name + publisher badge and tagline; status, date; actions at the bottom.
+    let body = Rect::from_min_max(egui::pos2(rect.left() + CARD_PAD, strip.bottom() + 18.0), rect.max - vec2(CARD_PAD, CARD_PAD));
+    let name_size = 22.0;
+    let tagline_size = 13.5;
+    in_card(ui, (&row.app.id, "body"), body, Layout::top_down(Align::Min), clip, |ui| {
+        ui.horizontal(|ui| {
+            let (slot, _) = ui.allocate_exact_size(vec2(CARD_ICON, CARD_ICON), Sense::hover());
+            let icon = slot.translate(vec2(0.0, -4.0 * t));
+            ui.painter().add(
+                egui::Shadow { offset: [0, 6], blur: 14, spread: 0, color: Color32::from_black_alpha(71) }
+                    .as_shape(icon.shrink(4.0), CornerRadius::same(12)),
+            );
+            let fill = if installed { app_colour } else { grey(app_colour).lerp_to_gamma(app_colour, t) };
+            paint_app_icon(ui, row, icon, fill);
             ui.add_space(6.0);
-            app_title(ui, row, prefs);
-            ui.label(RichText::new(&row.app.tagline).color(theme::TEXT_MUTED));
-            ui.horizontal(|ui| {
-                version_label(ui, row);
-                ui.label(RichText::new(format!("· {}", row.app.publisher)).color(theme::TEXT_MUTED));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.add_space(((CARD_ICON - name_size * 1.25 - tagline_size * 1.3 - 4.0) / 2.0).max(0.0));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().interact_size.y = 0.0;
+                    // Long names are cut with "…" so the badge and the card edge stay in place.
+                    let badge_text = publisher_badge_text(&row.app.publisher);
+                    let badge_room = badge_text.as_deref().map_or(0.0, |b| badge_width(ui, b) + 8.0);
+                    let name_room = (ui.available_width() - badge_room).max(40.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width(name_room);
+                        ui.add(egui::Label::new(theme::display_text(&row.app.name, name_size).color(theme::TEXT_STRONG)).truncate());
+                    });
+                    if let Some(text) = badge_text {
+                        badge(ui, &text, theme::ACCENT_INK);
+                    }
+                });
+                ui.add(egui::Label::new(RichText::new(&row.app.tagline).size(tagline_size).color(theme::TEXT_MUTED)).truncate());
             });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| row_actions(ui, row, prefs, actions, CARD_WIDTH - 90.0));
         });
+        ui.add_space(14.0);
+        let status = row.status();
+        let pinned = prefs.is_pinned(&row.app.id);
+        let hidden = prefs.is_hidden(&row.app.id);
+        if status != Status::Installed || pinned || hidden {
+            ui.horizontal(|ui| {
+                if status != Status::Installed {
+                    status_badge(ui, status);
+                }
+                if pinned {
+                    badge(ui, "Pinned", theme::TEXT_MUTED);
+                }
+                if hidden {
+                    badge(ui, "Hidden", theme::TEXT_MUTED);
+                }
+            });
+            ui.add_space(8.0);
+        }
+        if !row.released.is_empty() {
+            ui.label(RichText::new(format!("Last updated: {}", row.released)).size(12.0).color(theme::TEXT_FAINT));
+        }
     });
+    let actions_rect =
+        Rect::from_min_size(egui::pos2(body.left(), body.bottom() - theme::CONTROL_H), vec2(body.width(), theme::CONTROL_H));
+    in_card(ui, (&row.app.id, "actions"), actions_rect, Layout::left_to_right(Align::Center), clip, |ui| {
+        row_actions(ui, row, prefs, actions, body.width() - theme::CONTROL_H - 8.0)
+    });
+}
+
+/// A part of a card in `rect`, detached from the layout and clipped to the card (`clip`), so
+/// content wider than the card is cut off instead of pushing the cards after it to the right.
+fn in_card(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    rect: Rect,
+    layout: Layout,
+    clip: Rect,
+    add: impl FnOnce(&mut Ui),
+) {
+    let mut child = ui.new_child(UiBuilder::new().id_salt(salt).max_rect(rect).layout(layout));
+    child.set_clip_rect(clip);
+    add(&mut child);
+}
+
+/// `colour` as a grey of the same lightness: an app that isn't installed, until hovered.
+fn grey(colour: Color32) -> Color32 {
+    let l = (0.299 * colour.r() as f32 + 0.587 * colour.g() as f32 + 0.114 * colour.b() as f32).round() as u8;
+    Color32::from_gray(l)
+}
+
+/// The strip's version: `V0.1.0`, `0.1.0 → 0.2.0` when there's an update (only the new one in
+/// colour), `V0.2.0` for the release Install would fetch.
+fn card_version(ui: &mut Ui, row: &Row, accent: Color32) {
+    let label = |ui: &mut Ui, text: String, colour: Color32| ui.label(caps(&text, theme::HUD_SIZE).color(colour));
+    ui.spacing_mut().item_spacing.x = 0.0;
+    match (&row.installed, &row.latest) {
+        (Some(i), Some(l)) if l > i => {
+            label(ui, format!("{i} → "), theme::TEXT_MUTED);
+            label(ui, l.to_string(), accent);
+        }
+        (Some(i), _) | (None, Some(i)) => {
+            label(ui, format!("v{i}"), accent);
+        }
+        (None, None) => {
+            label(ui, "—".to_owned(), theme::TEXT_MUTED);
+        }
+    }
+    ui.spacing_mut().item_spacing.x = 8.0;
+}
+
+/// "by Publisher", or nothing for no publisher.
+fn publisher_badge_text(publisher: &str) -> Option<String> {
+    let publisher = publisher.trim();
+    (!publisher.is_empty()).then(|| format!("by {publisher}"))
 }
 
 /// The open dialog, if any: release notes, uninstall confirmation, or launch options.
@@ -523,7 +885,11 @@ fn dialogs(ctx: &egui::Context, app: &mut LauncherApp, actions: &mut Vec<Action>
     let name = |id: &str| app.rows.iter().find(|r| r.app.id == id).map(|r| r.app.name.clone());
     let mut keep_open = true;
     let window = |title: String| {
-        egui::Window::new(title).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .fade_in(true)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
     };
     match dialog {
         Dialog::Notes(id) => {
@@ -630,6 +996,62 @@ fn dialogs(ctx: &egui::Context, app: &mut LauncherApp, actions: &mut Vec<Action>
                 keep_open = false;
             } else if let Some(Dialog::LaunchOptions { text: stored, .. }) = &mut app.dialog {
                 *stored = text;
+            }
+        }
+        Dialog::Settings => {
+            let mut done = false;
+            window("Settings".to_owned()).open(&mut keep_open).show(ctx, |ui| {
+                ui.set_width(460.0);
+                ui.label(
+                    caps(&format!("App Suite Launcher {}", suite_native::LAUNCHER_VERSION), 11.0)
+                        .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(10.0);
+                Frame::new().stroke(theme::border()).inner_margin(Margin::same(14)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(caps("Updates", 11.0).color(theme::TEXT_MUTED));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Launcher version");
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(mono(format!("v{}", suite_native::LAUNCHER_VERSION), 14.0));
+                        });
+                    });
+                    ui.add_space(6.0);
+                    let (note, color) = launcher_check_note(app);
+                    ui.label(RichText::new(note).color(color));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let updating = matches!(
+                            app.launcher_update.as_ref().map(|u| &u.state),
+                            Some(UpdateState::Working(_) | UpdateState::Ready(_))
+                        );
+                        let checking = app.launcher_check == LauncherCheck::Checking;
+                        let label = if checking { "Checking…" } else { "Check for updates" };
+                        let check = ui.add_enabled(
+                            !checking && !updating,
+                            Button::new(caps(label, 11.0)).fill(Color32::TRANSPARENT).min_size(vec2(0.0, 32.0)),
+                        );
+                        if check.clicked() {
+                            actions.push(Action::CheckLauncher);
+                        }
+                        if let Some(update) = &app.launcher_update
+                            && matches!(update.state, UpdateState::Available | UpdateState::Failed(_))
+                            && solid_button(ui, &format!("Update to {}", update.version), 0.0).clicked()
+                        {
+                            actions.push(Action::LauncherUpdate);
+                        }
+                    });
+                });
+                ui.add_space(12.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if solid_button(ui, "Done", 100.0).clicked() {
+                        done = true;
+                    }
+                });
+            });
+            if done {
+                keep_open = false;
             }
         }
     }

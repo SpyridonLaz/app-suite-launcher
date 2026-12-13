@@ -1,8 +1,8 @@
 use semver::Version;
 use suite_core::Catalog;
 use suite_native::ReleaseInfo;
-use suite_ui::queue::InstallQueue;
 use suite_ui::model::{Job, LibraryPrefs, Row, display_order, updatable_count};
+use suite_ui::queue::InstallQueue;
 
 fn v(s: &str) -> Version {
     Version::parse(s).unwrap()

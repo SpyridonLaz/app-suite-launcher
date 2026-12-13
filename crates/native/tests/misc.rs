@@ -152,8 +152,21 @@ fn format_date_formats_iso_timestamps() {
 #[test]
 fn format_date_returns_unparseable_input_unchanged() {
     for s in [
-        "", "garbage", "yesterday", "2026-13-01T00:00:00Z", "2026-00-10", "2026-12-32", "2026-12-00", "2026-12",
-        "2026/12/12", "abcd-ef-gh", "12-12-2026", "-", "--", "日本語日本語", "2026-12-1é",
+        "",
+        "garbage",
+        "yesterday",
+        "2026-13-01T00:00:00Z",
+        "2026-00-10",
+        "2026-12-32",
+        "2026-12-00",
+        "2026-12",
+        "2026/12/12",
+        "abcd-ef-gh",
+        "12-12-2026",
+        "-",
+        "--",
+        "日本語日本語",
+        "2026-12-1é",
     ] {
         assert_eq!(format_date(s), s, "{s:?}");
     }
@@ -209,14 +222,23 @@ fn summarize_installable_needs_both_package_and_sums() {
     let got: Vec<_> = summarize(&app, &releases).into_iter().map(|r| (r.version.to_string(), r.installable)).collect();
     assert_eq!(
         got,
-        [("1.4.0".into(), false), ("1.3.0".into(), false), ("1.2.0".into(), false), ("1.1.0".into(), false), ("1.0.0".into(), true)]
+        [
+            ("1.4.0".into(), false),
+            ("1.3.0".into(), false),
+            ("1.2.0".into(), false),
+            ("1.1.0".into(), false),
+            ("1.0.0".into(), true)
+        ]
     );
 }
 
 #[test]
 fn summarize_package_name_must_match_the_tag_version_exactly() {
     let app = app("demo", "demo.exe");
-    let releases = vec![rel("v1.0.0", &["demo-1.0.1-win-x64.zip", SUMS]), rel("v1.0.0+build5", &["demo-1.0.0+build5-win-x64.zip", SUMS])];
+    let releases = vec![
+        rel("v1.0.0", &["demo-1.0.1-win-x64.zip", SUMS]),
+        rel("v1.0.0+build5", &["demo-1.0.0+build5-win-x64.zip", SUMS]),
+    ];
     let got = summarize(&app, &releases);
     assert_eq!(got.len(), 2);
     assert!(got.iter().any(|r| r.version.to_string() == "1.0.0+build5" && r.installable));
@@ -238,7 +260,8 @@ fn summarize_drops_non_semver_tags_and_drafts() {
     let app = app("demo", "demo.exe");
     let mut draft = rel("v9.0.0", &[]);
     draft.draft = true;
-    let releases = vec![rel("latest", &[]), rel("1.0", &[]), rel("release-3", &[]), rel("", &[]), draft, rel("V1.0.0", &[])];
+    let releases =
+        vec![rel("latest", &[]), rel("1.0", &[]), rel("release-3", &[]), rel("", &[]), draft, rel("V1.0.0", &[])];
     let got = summarize(&app, &releases);
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].version, v("1.0.0"));

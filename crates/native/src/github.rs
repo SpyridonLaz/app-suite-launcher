@@ -147,7 +147,9 @@ impl Client {
         }
         let response = call(request)?;
         if response.status() == 304 {
-            return cached.map(|(_, body)| body).ok_or_else(|| FetchError::BadResponse("304 without a cached copy".into()));
+            return cached
+                .map(|(_, body)| body)
+                .ok_or_else(|| FetchError::BadResponse("304 without a cached copy".into()));
         }
         if response.status() != 200 {
             return Err(FetchError::Http(response.status()));

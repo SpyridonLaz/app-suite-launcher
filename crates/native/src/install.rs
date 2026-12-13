@@ -51,7 +51,9 @@ impl fmt::Display for InstallError {
             Self::MissingAsset(name) => write!(f, "the release has no `{name}`"),
             Self::Fetch(e) => write!(f, "download failed: {e}"),
             Self::Checksums(e) => write!(f, "{SUMS_ASSET} is unusable: {e}"),
-            Self::ChecksumMismatch => f.write_str("the download doesn't match its SHA-256 checksum; nothing was installed"),
+            Self::ChecksumMismatch => {
+                f.write_str("the download doesn't match its SHA-256 checksum; nothing was installed")
+            }
             Self::UnsafeEntry(e) => write!(f, "the package has an unsafe entry ({e}); nothing was installed"),
             Self::TooLarge => f.write_str("the package is too large"),
             Self::MissingExe(exe) => write!(f, "the package doesn't contain `{exe}`"),
@@ -88,7 +90,11 @@ pub fn install(
     progress: &mut dyn FnMut(Stage, f32) -> bool,
 ) -> Result<(), InstallError> {
     let asset_name = app.asset_name(version);
-    let asset = release.assets.iter().find(|a| a.name == asset_name).ok_or_else(|| InstallError::MissingAsset(asset_name.clone()))?;
+    let asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == asset_name)
+        .ok_or_else(|| InstallError::MissingAsset(asset_name.clone()))?;
     let sums_asset = release
         .assets
         .iter()
@@ -315,8 +321,7 @@ fn is_reserved_device_name(part: &str) -> bool {
             && stem.len() == 4
             && stem.as_bytes()[3].is_ascii_digit()
             && stem.as_bytes()[3] != b'0')
-        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-            && ["¹", "²", "³"].iter().any(|s| stem[3..] == **s))
+        || ((stem.starts_with("COM") || stem.starts_with("LPT")) && ["¹", "²", "³"].iter().any(|s| stem[3..] == **s))
 }
 
 /// Removes an installed app: its folder and its state entry.

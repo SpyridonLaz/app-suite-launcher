@@ -105,7 +105,8 @@ fn the_committed_catalog_verifies_against_the_pinned_key() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalog");
     let bytes = std::fs::read(root.join("apps.json")).unwrap();
     let sig = std::fs::read_to_string(root.join("apps.json.sig")).unwrap();
-    Catalog::parse_signed(&bytes, &sig, &catalog::key()).expect("catalog/apps.json.sig must match the pinned public key");
+    Catalog::parse_signed(&bytes, &sig, &catalog::key())
+        .expect("catalog/apps.json.sig must match the pinned public key");
 }
 
 #[test]
@@ -173,4 +174,22 @@ fn load_asks_for_the_catalog_and_signature_paths_on_the_branch() {
     let _ = load(&Client::with_base(&server.base(), None), "o/launcher", "dev", dir.path());
     let paths: Vec<_> = server.requests().into_iter().map(|r| r.path).collect();
     assert_eq!(paths[0], "/repos/o/launcher/contents/catalog/apps.json?ref=dev");
+}
+
+#[test]
+fn catalog_branch_is_the_orphan_catalog_branch() {
+    assert_eq!(suite_native::CATALOG_BRANCH, "catalog");
+}
+
+#[test]
+fn load_on_the_catalog_branch_asks_for_both_files_on_that_ref() {
+    let server = Server::start();
+    let dir = TempDir::new("load-catalog-branch");
+    // The signature is only requested once the catalog itself downloaded.
+    server.route("/repos/o/launcher/contents/catalog/apps.json?ref=catalog", Reply::ok(DOC));
+    server.route("/repos/o/launcher/contents/catalog/apps.json.sig?ref=catalog", Reply::ok("x"));
+    let _ = load(&Client::with_base(&server.base(), None), "o/launcher", suite_native::CATALOG_BRANCH, dir.path());
+    let paths: Vec<_> = server.requests().into_iter().map(|r| r.path).collect();
+    assert!(paths.contains(&"/repos/o/launcher/contents/catalog/apps.json?ref=catalog".to_string()), "{paths:?}");
+    assert!(paths.contains(&"/repos/o/launcher/contents/catalog/apps.json.sig?ref=catalog".to_string()), "{paths:?}");
 }

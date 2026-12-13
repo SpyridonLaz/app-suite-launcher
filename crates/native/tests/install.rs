@@ -2,7 +2,9 @@ mod common;
 
 use std::path::Path;
 
-use common::{Entry, Reply, Server, TempDir, app, asset_path, build_zip, publish, release, sha256_hex, PKG_ID, SUMS_ID};
+use common::{
+    Entry, PKG_ID, Reply, SUMS_ID, Server, TempDir, app, asset_path, build_zip, publish, release, sha256_hex,
+};
 use semver::Version;
 use suite_native::github::Client;
 use suite_native::install::{InstallError, MAX_PACKAGE_BYTES, Stage, install, uninstall};
@@ -46,7 +48,11 @@ fn names(dir: &Path) -> Vec<String> {
 
 /// Nothing of an install is left: no version dir, no hidden staging/old dirs, no .part, no state.
 fn assert_clean(f: &Fixture) {
-    assert!(names(&f.paths.app_dir("demo")).is_empty(), "leftovers in apps\\demo: {:?}", names(&f.paths.app_dir("demo")));
+    assert!(
+        names(&f.paths.app_dir("demo")).is_empty(),
+        "leftovers in apps\\demo: {:?}",
+        names(&f.paths.app_dir("demo"))
+    );
     assert!(names(&f.paths.cache_dir()).is_empty(), "leftovers in cache: {:?}", names(&f.paths.cache_dir()));
     assert!(!f.paths.state_file().exists(), "state.json was written");
 }
@@ -354,7 +360,11 @@ fn corrupt_state_file_fails_the_install_and_is_not_overwritten() {
     std::fs::write(f.paths.state_file(), "{ not json").unwrap();
     let rel = publish(&f.server, "demo", "1.0.0", &good_zip("x"), None);
     assert!(matches!(run(&f, "1.0.0", &rel), Err(InstallError::Io(_))));
-    assert_eq!(std::fs::read_to_string(f.paths.state_file()).unwrap(), "{ not json", "corrupt state must not be overwritten");
+    assert_eq!(
+        std::fs::read_to_string(f.paths.state_file()).unwrap(),
+        "{ not json",
+        "corrupt state must not be overwritten"
+    );
 }
 
 // ---- cancel ----
@@ -393,7 +403,8 @@ fn cancel_during_an_upgrade_keeps_the_old_version() {
     let rel = publish(&f.server, "demo", "1.0.0", &good_zip("old"), None);
     run(&f, "1.0.0", &rel).unwrap();
     let rel = publish(&f.server, "demo", "1.1.0", &good_zip("new"), None);
-    let r = install(&f.client, &f.paths, &app("demo", "demo.exe"), &rel, &v("1.1.0"), &mut |s, _| s != Stage::Extracting);
+    let r =
+        install(&f.client, &f.paths, &app("demo", "demo.exe"), &rel, &v("1.1.0"), &mut |s, _| s != Stage::Extracting);
     assert_eq!(r, Err(InstallError::Cancelled));
     assert_eq!(names(&f.paths.app_dir("demo")), ["1.0.0"]);
     assert_eq!(State::load(&f.paths.state_file()).unwrap().installed["demo"], v("1.0.0"));

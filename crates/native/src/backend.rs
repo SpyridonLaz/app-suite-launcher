@@ -44,6 +44,9 @@ pub enum Command {
     SignOut,
     /// Download the newer launcher found by the last refresh and swap it in for the next start.
     UpdateLauncher,
+    /// Look for a newer launcher release now. Answers with `LauncherUpdate`, `LauncherUpToDate`
+    /// or `LauncherCheckFailed`. Ignored while a check started this way is still running.
+    CheckLauncher,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +95,12 @@ pub enum Event {
         exe: PathBuf,
     },
     LauncherUpdateFailed(String),
+    /// Answer to `CheckLauncher`: no release newer than the running launcher.
+    LauncherUpToDate,
+    /// Answer to `CheckLauncher`: GitHub couldn't be asked.
+    LauncherCheckFailed(String),
+    /// A refresh found no release newer than this launcher (any update offered earlier is gone).
+    NoLauncherUpdate,
     Progress {
         id: String,
         stage: Stage,
@@ -141,6 +150,7 @@ struct Inner {
     /// Newest launcher release above this build, from the last refresh.
     launcher_release: Mutex<Option<(Version, Release)>>,
     updating_launcher: AtomicBool,
+    checking_launcher: AtomicBool,
     events: Sender<Event>,
     notify: Box<dyn Fn() + Send + Sync>,
 }
@@ -200,6 +210,7 @@ impl Backend {
             refresh_again: AtomicBool::new(false),
             launcher_release: Mutex::new(None),
             updating_launcher: AtomicBool::new(false),
+            checking_launcher: AtomicBool::new(false),
             events,
             notify: Box::new(notify),
         });
@@ -264,6 +275,36 @@ impl Backend {
             }
             Command::CancelSignIn => inner.cancel_sign_in.store(true, Ordering::SeqCst),
             Command::UpdateLauncher => start_launcher_update(inner),
+            Command::CheckLauncher => {
+                if !inner.checking_launcher.swap(true, Ordering::SeqCst) {
+                    let worker = Arc::clone(inner);
+                    let spawned = std::thread::Builder::new().name("suite-launcher-check".into()).spawn(move || {
+                        // Clears the flag even if the check panics, so later checks aren't ignored.
+                        let guard = ClearOnDrop(&worker.checking_launcher);
+                        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            check_launcher(&worker, &worker.client())
+                        }));
+                        // Always answer, even after a panic, so the UI never waits forever.
+                        let event = match checked {
+                            Ok(Ok(Some(event))) => event,
+                            Ok(Ok(None)) => Event::LauncherUpToDate,
+                            Ok(Err(e)) => Event::LauncherCheckFailed(match problem(e) {
+                                RepoProblem::NoAccess => "GitHub didn't let the launcher read its releases.".into(),
+                                RepoProblem::RateLimited => "GitHub's rate limit was hit; try again later.".into(),
+                                RepoProblem::Error(e) => e,
+                            }),
+                            Err(_) => Event::LauncherCheckFailed("the check stopped unexpectedly".into()),
+                        };
+                        // Cleared before the answer goes out, so a click right after it isn't dropped.
+                        drop(guard);
+                        worker.emit(event);
+                    });
+                    if let Err(e) = spawned {
+                        inner.checking_launcher.store(false, Ordering::SeqCst);
+                        inner.emit(Event::LauncherCheckFailed(format!("couldn't start the check: {e}")));
+                    }
+                }
+            }
             Command::SignOut => match auth::delete_token() {
                 Ok(()) => {
                     inner.set_client(Client::new(None));
@@ -357,23 +398,48 @@ fn refresh(inner: &Inner) {
         inner.emit(Event::Releases { id: app.id.clone(), result });
     }
 
-    if let Ok(releases) = client.releases(LAUNCHER_REPO) {
-        let own = Version::parse(env!("CARGO_PKG_VERSION")).expect("crate version is SemVer");
-        let newest = releases
-            .iter()
-            .filter(|r| !r.prerelease)
-            .filter_map(|r| parse_tag(&r.tag_name).map(|v| (v, r)))
-            .filter(|(v, _)| v.pre.is_empty())
-            .max_by(|(a, _), (b, _)| a.cmp_precedence(b));
-        if let Some((version, release)) = newest
-            && version.cmp_precedence(&own).is_gt()
-        {
-            if let Ok(mut slot) = inner.launcher_release.lock() {
-                *slot = Some((version.clone(), release.clone()));
-            }
-            inner.emit(Event::LauncherUpdate { version, notes: release.body.clone().unwrap_or_default() });
-        }
+    // A failed launcher check stays silent here; "Check for updates" reports errors.
+    match check_launcher(inner, &client) {
+        Ok(Some(event)) => inner.emit(event),
+        Ok(None) => inner.emit(Event::NoLauncherUpdate),
+        Err(_) => {}
     }
+}
+
+/// Resets an `AtomicBool` when dropped (also during a panic).
+struct ClearOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for ClearOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Asks GitHub for the launcher's releases and remembers the newest stable one newer than this
+/// launcher for `UpdateLauncher` (or forgets it, if there's none any more). Returns the
+/// `LauncherUpdate` event to send when there is one.
+fn check_launcher(inner: &Inner, client: &Client) -> Result<Option<Event>, FetchError> {
+    let releases = client.releases(LAUNCHER_REPO)?;
+    let own = Version::parse(crate::LAUNCHER_VERSION).expect("crate version is SemVer");
+    let newest = newest_launcher_release(&releases, &own).map(|(v, r)| (v, r.clone()));
+    // Never swap the release out from under a running update.
+    if !inner.updating_launcher.load(Ordering::SeqCst)
+        && let Ok(mut slot) = inner.launcher_release.lock()
+    {
+        slot.clone_from(&newest);
+    }
+    Ok(newest.map(|(version, release)| Event::LauncherUpdate { version, notes: release.body.unwrap_or_default() }))
+}
+
+/// The newest stable launcher release (no drafts, no prereleases, SemVer tag), if it is newer than `own`.
+pub fn newest_launcher_release<'a>(releases: &'a [Release], own: &Version) -> Option<(Version, &'a Release)> {
+    releases
+        .iter()
+        .filter(|r| !r.prerelease && !r.draft)
+        .filter_map(|r| parse_tag(&r.tag_name).map(|v| (v, r)))
+        .filter(|(v, _)| v.pre.is_empty())
+        .max_by(|(a, _), (b, _)| a.cmp_precedence(b))
+        .filter(|(v, _)| v.cmp_precedence(own).is_gt())
 }
 
 fn problem(e: FetchError) -> RepoProblem {

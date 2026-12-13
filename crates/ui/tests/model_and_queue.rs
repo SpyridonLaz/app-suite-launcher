@@ -9,7 +9,13 @@ fn v(s: &str) -> Version {
 }
 
 fn rel(version: &str, installable: bool, prerelease: bool, published: &str) -> ReleaseInfo {
-    ReleaseInfo { version: v(version), published: published.into(), notes: format!("notes {version}"), prerelease, installable }
+    ReleaseInfo {
+        version: v(version),
+        published: published.into(),
+        notes: format!("notes {version}"),
+        prerelease,
+        installable,
+    }
 }
 
 fn bare(id: &str, installed: Option<&str>) -> Row {
@@ -137,7 +143,11 @@ fn set_releases_picks_newest_installable_stable() {
 #[test]
 fn set_releases_picks_newest_even_if_given_unsorted() {
     let mut r = bare("a", None);
-    r.set_releases(Ok(vec![rel("1.0.0", true, false, ""), rel("1.10.0", true, false, ""), rel("1.2.0", true, false, "")]));
+    r.set_releases(Ok(vec![
+        rel("1.0.0", true, false, ""),
+        rel("1.10.0", true, false, ""),
+        rel("1.2.0", true, false, ""),
+    ]));
     assert_eq!(r.latest, Some(v("1.10.0")));
     assert_eq!(r.released, "—", "no date -> dash");
 }
@@ -200,7 +210,11 @@ fn successful_refresh_clears_the_problem() {
 #[test]
 fn offers_only_installable_listed_versions() {
     let mut r = bare("a", None);
-    r.set_releases(Ok(vec![rel("2.0.0-beta.1", true, true, ""), rel("1.5.0", false, false, ""), rel("1.0.0", true, false, "")]));
+    r.set_releases(Ok(vec![
+        rel("2.0.0-beta.1", true, true, ""),
+        rel("1.5.0", false, false, ""),
+        rel("1.0.0", true, false, ""),
+    ]));
     assert!(r.offers(&v("1.0.0")));
     assert!(r.offers(&v("2.0.0-beta.1")), "installable prereleases can be chosen");
     assert!(!r.offers(&v("1.5.0")));

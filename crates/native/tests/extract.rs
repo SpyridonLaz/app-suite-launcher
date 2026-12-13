@@ -135,8 +135,23 @@ fn case_only_duplicate_is_rejected_on_windows() {
 #[test]
 fn device_names_are_rejected() {
     for name in [
-        "CON", "con.txt", "PRN", "AUX.log", "NUL", "nul.tar.gz", "COM1", "com1", "COM9.txt", "LPT1", "lpt9.x",
-        "dir/CON.txt", "CONIN$", "CONOUT$", "COM\u{b9}", "LPT\u{b2}.txt", "con .txt",
+        "CON",
+        "con.txt",
+        "PRN",
+        "AUX.log",
+        "NUL",
+        "nul.tar.gz",
+        "COM1",
+        "com1",
+        "COM9.txt",
+        "LPT1",
+        "lpt9.x",
+        "dir/CON.txt",
+        "CONIN$",
+        "CONOUT$",
+        "COM\u{b9}",
+        "LPT\u{b2}.txt",
+        "con .txt",
     ] {
         let (_t, result) = run(&[Entry::File(name, b"x")]);
         assert!(matches!(result, Err(InstallError::UnsafeEntry(_))), "{name:?} -> {result:?}");
@@ -226,7 +241,9 @@ fn safe_relative_path_accepts_normal_names() {
 
 #[test]
 fn safe_relative_path_rejects_bad_names() {
-    for name in ["..", "../a", "a/..", "/a", "C:a", "a\\b", "a//b", "./a", "a.", "a ", "CON", "x/nul.txt", "a\u{0}b", "a:b"] {
+    for name in
+        ["..", "../a", "a/..", "/a", "C:a", "a\\b", "a//b", "./a", "a.", "a ", "CON", "x/nul.txt", "a\u{0}b", "a:b"]
+    {
         assert!(safe_relative_path(name).is_err(), "{name:?} should be rejected");
     }
 }

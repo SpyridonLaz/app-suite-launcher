@@ -38,7 +38,13 @@ jobs:
           if ($crate.version -ne $version) { throw "Tag $version doesn't match Cargo version $($crate.version)" }
           $zip = "app-suite-launcher-$version-win-x64.zip"
           New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path target/release/app-suite-launcher.exe -DestinationPath "dist/$zip"
+          # The exe plus its notices: NOTICE and the font licences (OFL-1.1 asks them to travel with the fonts).
+          $stage = "dist/zip-stage"
+          New-Item -ItemType Directory -Force "$stage/licenses" | Out-Null
+          Copy-Item target/release/app-suite-launcher.exe, NOTICE $stage
+          Copy-Item crates/ui/assets/fonts/OFL-*.txt "$stage/licenses"
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$zip"
+          Remove-Item -Recurse -Force $stage
           # Per-user installer (installer/launcher.iss). Inno Setup 6 is on most Windows runner images;
           # install it when it isn't.
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
