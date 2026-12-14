@@ -5,7 +5,7 @@
 //! the queue (it sends the next install when the previous one finishes).
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, RwLock};
@@ -14,6 +14,7 @@ use semver::Version;
 use suite_core::AppEntry;
 use suite_core::version::parse_tag;
 
+use crate::app_meta::{self, Resolved};
 use crate::catalog::{self, Source};
 use crate::github::{Client, FetchError, Release};
 pub use crate::install::Stage;
@@ -26,10 +27,12 @@ use crate::{CATALOG_BRANCH, LAUNCHER_REPO, auth, launch, self_update};
 pub enum Command {
     /// Reload the catalog, installed versions, every app's releases and the launcher's own.
     Refresh,
-    /// Install (or reinstall) exactly this version.
+    /// Install (or reinstall) exactly this version. `folder` is where a first install goes
+    /// (`<folder>\<id>\`); `None`, or an app that is already installed, keeps the usual place.
     Install {
         id: String,
         version: Version,
+        folder: Option<PathBuf>,
     },
     /// Cancel the running install, if any.
     CancelInstall,
@@ -58,6 +61,12 @@ pub struct ReleaseInfo {
     pub prerelease: bool,
     /// Has both the package for this app and `SHA256SUMS.txt`.
     pub installable: bool,
+    /// The package's asset name, when one could be picked.
+    pub asset: Option<String>,
+    /// The package's size in bytes (0 when unknown).
+    pub size: u64,
+    /// Why the release can't be installed, when it can't.
+    pub issue: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +84,12 @@ pub enum Event {
         installed: BTreeMap<String, Version>,
         /// Set when the network catalog wasn't used (offline, bad signature…).
         catalog_warning: Option<String>,
+    },
+    /// What the app's repo says about it (name, tagline, features…), and its icon (PNG bytes).
+    /// Sent from the cache right after `Library`, and again once the repo was read.
+    AppInfo {
+        app: Box<AppEntry>,
+        icon: Option<Arc<[u8]>>,
     },
     /// Releases of one app, newest first (non-SemVer tags left out).
     Releases {
@@ -132,7 +147,7 @@ pub enum Event {
 }
 
 enum Job {
-    Install { id: String, version: Version },
+    Install { id: String, version: Version, folder: Option<PathBuf> },
     Uninstall(String),
 }
 
@@ -246,9 +261,9 @@ impl Backend {
         let inner = &self.inner;
         match command {
             Command::Refresh => request_refresh(inner),
-            Command::Install { id, version } => {
+            Command::Install { id, version, folder } => {
                 inner.cancel_install.store(false, Ordering::SeqCst);
-                let _ = self.jobs.send(Job::Install { id, version });
+                let _ = self.jobs.send(Job::Install { id, version, folder });
             }
             Command::CancelInstall => inner.cancel_install.store(true, Ordering::SeqCst),
             Command::Uninstall(id) => {
@@ -353,11 +368,20 @@ fn refresh(inner: &Inner) {
         Source::Bundled => format!("Using the built-in app list: {w}"),
         Source::Network => w,
     });
-    let apps = loaded.catalog.apps;
+    let cache_dir = inner.paths.cache_dir();
+    // The catalog only names repos; show what the cache knows about each until the repo answers.
+    let bases = loaded.catalog.apps;
+    let known: Vec<Resolved> = bases.iter().map(|base| app_meta::cached(&cache_dir, base)).collect();
+    let apps: Vec<AppEntry> = known.iter().map(|r| r.app.clone()).collect();
     if let Ok(mut a) = inner.apps.lock() {
         a.clone_from(&apps);
     }
-    inner.emit(Event::Library { apps: apps.clone(), installed: inner.installed(), catalog_warning: warning });
+    inner.emit(Event::Library { apps, installed: inner.installed(), catalog_warning: warning });
+    for resolved in known {
+        if resolved.icon.is_some() {
+            inner.emit(Event::AppInfo { app: Box::new(resolved.app), icon: resolved.icon });
+        }
+    }
 
     if client.is_signed_in() {
         match client.login() {
@@ -376,10 +400,18 @@ fn refresh(inner: &Inner) {
     }
     let client = inner.client();
 
-    for app in &apps {
-        let result = match client.releases(&app.repo.to_string()) {
+    for base in &bases {
+        let result = match client.releases(&base.repo.to_string()) {
             Ok(releases) => {
-                let infos = summarize(app, &releases);
+                let resolved = app_meta::resolve(&client, &cache_dir, base, &releases);
+                let app = resolved.app;
+                if let Ok(mut list) = inner.apps.lock()
+                    && let Some(slot) = list.iter_mut().find(|a| a.id == app.id)
+                {
+                    slot.clone_from(&app);
+                }
+                inner.emit(Event::AppInfo { app: Box::new(app.clone()), icon: resolved.icon });
+                let infos = summarize(&app, &releases);
                 if let Ok(mut map) = inner.releases.lock() {
                     map.insert(app.id.clone(), releases);
                 }
@@ -390,12 +422,12 @@ fn refresh(inner: &Inner) {
                 if problem == RepoProblem::NoAccess
                     && let Ok(mut map) = inner.releases.lock()
                 {
-                    map.remove(&app.id);
+                    map.remove(&base.id);
                 }
                 Err(problem)
             }
         };
-        inner.emit(Event::Releases { id: app.id.clone(), result });
+        inner.emit(Event::Releases { id: base.id.clone(), result });
     }
 
     // A failed launcher check stays silent here; "Check for updates" reports errors.
@@ -457,13 +489,22 @@ pub fn summarize(app: &AppEntry, releases: &[Release]) -> Vec<ReleaseInfo> {
         .filter(|r| !r.draft)
         .filter_map(|r| {
             let version = parse_tag(&r.tag_name)?;
-            let asset = app.asset_name(&version);
-            let installable = r.assets.iter().any(|a| a.name == asset) && r.assets.iter().any(|a| a.name == SUMS_ASSET);
+            let picked = app.pick_asset(&version, r.assets.iter().map(|a| a.name.as_str()));
+            let has_sums = r.assets.iter().any(|a| a.name == SUMS_ASSET);
+            let (asset, issue) = match picked {
+                Ok(name) if has_sums => (Some(name), None),
+                Ok(name) => (Some(name), Some(format!("no {SUMS_ASSET} in this release"))),
+                Err(issue) => (None, Some(issue.to_string())),
+            };
+            let size = asset.as_ref().and_then(|n| r.assets.iter().find(|a| &a.name == n)).map_or(0, |a| a.size);
             Some(ReleaseInfo {
                 published: r.published_at.as_deref().map(format_date).unwrap_or_default(),
                 notes: r.body.clone().unwrap_or_default(),
                 prerelease: r.prerelease || !version.pre.is_empty(),
-                installable,
+                installable: issue.is_none(),
+                asset,
+                size,
+                issue,
                 version,
             })
         })
@@ -488,8 +529,8 @@ pub fn format_date(iso: &str) -> String {
 
 fn run_job(inner: &Inner, job: Job) {
     match job {
-        Job::Install { id, version } => {
-            let result = install_version(inner, &id, &version);
+        Job::Install { id, version, folder } => {
+            let result = install_version(inner, &id, &version, folder.as_deref());
             match result {
                 Ok(()) => inner.emit(Event::Installed { id, version }),
                 Err(e) => {
@@ -498,14 +539,21 @@ fn run_job(inner: &Inner, job: Job) {
                 }
             }
         }
-        Job::Uninstall(id) => match install::uninstall(&inner.paths, &id) {
-            Ok(()) => inner.emit(Event::Uninstalled { id }),
+        Job::Uninstall(id) => match install::uninstall_keeping(&inner.paths, &id) {
+            Ok(None) => inner.emit(Event::Uninstalled { id }),
+            Ok(Some(kept)) => {
+                inner.emit(Event::Uninstalled { id });
+                inner.emit(Event::Message(format!(
+                    "Removed from the launcher. Its files in {} weren't made by App Suite Launcher, so they were kept.",
+                    kept.display()
+                )));
+            }
             Err(e) => inner.emit(Event::Message(format!("Couldn't uninstall: {e}"))),
         },
     }
 }
 
-fn install_version(inner: &Inner, id: &str, version: &Version) -> Result<(), InstallError> {
+fn install_version(inner: &Inner, id: &str, version: &Version, folder: Option<&Path>) -> Result<(), InstallError> {
     let app = inner.app(id).ok_or_else(|| InstallError::MissingAsset(format!("app `{id}` in the catalog")))?;
     let client = inner.client();
     let cached = inner.releases.lock().ok().and_then(|m| m.get(id).cloned());
@@ -517,7 +565,7 @@ fn install_version(inner: &Inner, id: &str, version: &Version) -> Result<(), Ins
         .iter()
         .find(|r| parse_tag(&r.tag_name).is_some_and(|v| v == *version))
         .ok_or_else(|| InstallError::MissingAsset(format!("release {version}")))?;
-    install::install(&client, &inner.paths, &app, release, version, &mut |stage, fraction| {
+    install::install_into(&client, &inner.paths, &app, release, version, folder, &mut |stage, fraction| {
         inner.emit(Event::Progress { id: id.to_owned(), stage, fraction });
         !inner.cancel_install.load(Ordering::SeqCst)
     })

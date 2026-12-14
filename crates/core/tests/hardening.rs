@@ -5,7 +5,7 @@ use semver::Version;
 use serde_json::{Value, json};
 use suite_core::catalog::{MAX_CATALOG_BYTES, MAX_SIGNATURE_CHARS};
 use suite_core::version::{latest, update_state};
-use suite_core::{Catalog, CatalogError, CatalogKey, SignatureError, UpdateState};
+use suite_core::{Catalog, CatalogError, CatalogKey, Manifest, SignatureError, UpdateState};
 
 fn v(s: &str) -> Version {
     Version::parse(s).unwrap()
@@ -19,12 +19,8 @@ fn key() -> CatalogKey {
     CatalogKey::from_bytes(&sk().verifying_key().to_bytes()).unwrap()
 }
 
-fn row(id: &str) -> Value {
-    json!({"id": id, "name": "N", "repo": "o/n", "publisher": "P", "color": "#112233", "exe": "a.exe"})
-}
-
 fn doc() -> Vec<u8> {
-    serde_json::to_vec(&json!({"schema": 1, "apps": [row("a")]})).unwrap()
+    serde_json::to_vec(&json!({"schema": 2, "apps": [{"repo": "o/a", "color": "#112233"}]})).unwrap()
 }
 
 // ---- R-5: SemVer precedence, build metadata ignored ----
@@ -66,41 +62,40 @@ fn prerelease_ordering_unchanged() {
     assert_eq!(latest(["v1.0.0-alpha", "v1.0.0-beta"], true), Some(v("1.0.0-beta")));
 }
 
-// ---- R-6: tagline null ----
+// ---- R-6: tagline null (now a manifest field) ----
 
-fn tagline_result(t: Option<Value>) -> Result<String, String> {
-    let mut r = row("cand");
+fn manifest_tagline(t: Option<Value>) -> Manifest {
+    let mut obj = json!({});
     if let Some(t) = t {
-        r["tagline"] = t;
+        obj["tagline"] = t;
     }
-    let bytes = serde_json::to_vec(&json!({"schema": 1, "apps": [row("good"), r]})).unwrap();
-    let c = Catalog::parse_unverified(&bytes).unwrap();
-    match c.skipped.first() {
-        Some(e) => Err(e.reason.clone()),
-        None => Ok(c.apps[1].tagline.clone()),
-    }
+    Manifest::parse(&serde_json::to_vec(&obj).unwrap()).unwrap()
 }
 
 #[test]
-fn null_tagline_is_empty() {
-    assert_eq!(tagline_result(Some(Value::Null)), Ok(String::new()));
+fn null_tagline_is_absent_without_warning() {
+    let m = manifest_tagline(Some(Value::Null));
+    assert_eq!(m.tagline, None);
+    assert!(m.warnings.is_empty());
 }
 
 #[test]
-fn missing_tagline_is_empty() {
-    assert_eq!(tagline_result(None), Ok(String::new()));
+fn missing_tagline_is_absent() {
+    assert_eq!(manifest_tagline(None).tagline, None);
 }
 
 #[test]
-fn non_string_tagline_skips_row() {
+fn non_string_tagline_is_dropped_with_warning() {
     for t in [json!(5), json!(true), json!(["x"]), json!({"a": 1})] {
-        assert!(tagline_result(Some(t.clone())).is_err(), "{t}");
+        let m = manifest_tagline(Some(t.clone()));
+        assert_eq!(m.tagline, None, "{t}");
+        assert_eq!(m.warnings.len(), 1, "{t}");
     }
 }
 
 #[test]
 fn string_tagline_still_trimmed() {
-    assert_eq!(tagline_result(Some(json!("  hi "))), Ok("hi".into()));
+    assert_eq!(manifest_tagline(Some(json!("  hi "))).tagline.as_deref(), Some("hi"));
 }
 
 // ---- R-2: verify_strict ----

@@ -7,7 +7,7 @@ use egui::{
 };
 
 use crate::icons::{self, Icon};
-use crate::model::{Job, LibraryPrefs, Row, Status, display_order, updatable_count};
+use crate::model::{Job, LibraryPrefs, Row, Status, display_order, human_size, updatable_count};
 use crate::theme::{self, caps, mono};
 use crate::{Account, Action, Dialog, LauncherApp, LauncherCheck, UpdateState, ViewMode};
 
@@ -114,7 +114,9 @@ fn title_bar(root: &mut Ui, app: &LauncherApp, actions: &mut Vec<Action>) {
             let bar = ui.interact(bar_rect, ui.scope_id().with("drag"), Sense::click_and_drag());
             let controls = ui
                 .horizontal_centered(|ui| {
-                    ui.label(theme::display_text("APP SUITE", 18.0).color(theme::TEXT_STRONG).extra_letter_spacing(1.2));
+                    ui.label(
+                        theme::display_text("APP SUITE", 18.0).color(theme::TEXT_STRONG).extra_letter_spacing(1.2),
+                    );
                     ui.add_space(14.0);
                     let (line, _) = ui.allocate_exact_size(vec2(1.0, TITLE_HEIGHT), Sense::hover());
                     ui.painter().vline(line.center().x, line.y_range(), theme::border());
@@ -399,6 +401,8 @@ fn toolbar(ui: &mut Ui, app: &mut LauncherApp, actions: &mut Vec<Action>) {
 /// Hidden apps (shown via "Hidden (n)") are drawn faded; the fade is scoped to the one row.
 fn faded_if_hidden<R>(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope(|ui| {
+        // Selectable text would take the click that opens the app's details.
+        ui.style_mut().interaction.selectable_labels = false;
         if prefs.is_hidden(&row.app.id) {
             ui.multiply_opacity(0.45);
         }
@@ -413,7 +417,12 @@ fn list_row(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Acti
 
 fn list_row_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Action>) {
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::hover());
+    // Clicks the buttons inside don't take open the app's details.
+    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click());
+    // A click that only closes an open ⋯ menu doesn't open the details too.
+    if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !egui::Popup::is_any_open(ui.ctx()) {
+        actions.push(Action::ShowDetails(row.app.id.clone()));
+    }
     let t = ui.ctx().animate_bool_with_time(
         ui.scope_id().with(("row-hover", &row.app.id)),
         ui.rect_contains_pointer(rect),
@@ -451,10 +460,18 @@ fn list_row_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Ve
             ui.label(RichText::new(&row.app.tagline).color(theme::TEXT_MUTED));
         });
     });
-    cell(ui, status_rect, |ui| status_badge(ui, row.status()));
+    cell(ui, status_rect, |ui| {
+        status_badge(ui, row.status());
+        if row.preview {
+            badge(ui, "Preview", theme::BADGE_UPDATE);
+        }
+    });
     cell(ui, version_rect, |ui| version_label(ui, row));
     cell(ui, date_rect, |ui| {
-        ui.label(RichText::new(&row.released).size(15.0));
+        let date = ui.label(RichText::new(&row.released).size(15.0));
+        if let Some(note) = &row.note {
+            date.on_hover_text(note);
+        }
     });
     cell(ui, publisher_rect, |ui| {
         ui.label(RichText::new(&row.app.publisher).size(15.0).color(theme::TEXT_MUTED));
@@ -465,7 +482,7 @@ fn list_row_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Ve
 /// Name in the app's colour, with a PINNED / HIDDEN marker.
 fn app_title(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs) {
     ui.horizontal(|ui| {
-        ui.label(theme::display_text(&row.app.name, 17.0).color(theme::app_color(row.app.color)));
+        ui.label(theme::app_name(&row.app.name, 17.0, theme::TEXT_STRONG, theme::app_color(row.app.color)));
         if prefs.is_pinned(&row.app.id) {
             ui.label(caps("Pinned", 9.0).color(theme::TEXT_MUTED));
         }
@@ -484,9 +501,13 @@ fn app_icon(ui: &mut Ui, row: &Row) {
     paint_app_icon(ui, row, rect, theme::app_color(row.app.color));
 }
 
-/// The app's letter icon in `rect`, filled with `fill`.
+/// The repo's icon in `rect`, or the app's letter on a tile filled with `fill`.
 fn paint_app_icon(ui: &Ui, row: &Row, rect: Rect, fill: Color32) {
     let radius = (rect.width() * 0.21).round() as u8;
+    if let Some(icon) = &row.icon {
+        egui::Image::new(&icon.0).corner_radius(CornerRadius::same(radius)).paint_at(ui, rect);
+        return;
+    }
     ui.painter().rect_filled(rect, CornerRadius::same(radius), fill);
     let initial = row.app.name.chars().next().unwrap_or('?').to_uppercase().to_string();
     ui.painter().text(
@@ -588,12 +609,18 @@ fn row_actions(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<A
                     }
                 }
                 Status::UpdateAvailable => {
-                    if outline_button(ui, "Open", width / 2.0 - 4.0).clicked() {
-                        actions.push(Action::Open(id.clone()));
-                    }
-                    if solid_button(ui, "Update", width / 2.0 - 4.0).clicked() {
-                        actions.push(Action::Queue(id.clone()));
-                    }
+                    // ArtCraft's split: open the installed version, or update, side by side.
+                    let (open, update) = open_update_labels(row, width);
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.x = 1.0;
+                        let half = (width - 1.0) / 2.0;
+                        if solid_button(ui, &open, half).on_hover_text(open_hint(row)).clicked() {
+                            actions.push(Action::Open(id.clone()));
+                        }
+                        if solid_button(ui, "Update", half).on_hover_text(update).clicked() {
+                            actions.push(Action::Queue(id.clone()));
+                        }
+                    });
                 }
                 Status::NotInstalled => {
                     if solid_button(ui, "Install", width).clicked() {
@@ -609,7 +636,7 @@ fn row_actions(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<A
                     let hint = match status {
                         Status::NoAccess => "Private or missing repo. Sign in with an account that can read it.",
                         Status::Error => "Couldn't load releases. Try the refresh button.",
-                        _ => "No installable release yet.",
+                        _ => row.note.as_deref().unwrap_or("No installable release yet."),
                     };
                     ui.add_enabled(false, Button::new(caps(status.label(), 12.0)).min_size(vec2(width, 36.0)))
                         .on_disabled_hover_text(hint);
@@ -617,6 +644,31 @@ fn row_actions(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<A
             }
             more_menu(ui, row, prefs, actions);
         }
+    }
+}
+
+/// Narrowest action area that fits "OPEN 0.62.0" on the Open half; below it the button says "Open".
+const OPEN_VERSION_MIN_WIDTH: f32 = 300.0;
+
+/// Labels of the Open / Update split: the Open button's text and the Update button's tooltip.
+pub(crate) fn open_update_labels(row: &Row, width: f32) -> (String, String) {
+    let open = match &row.installed {
+        Some(v) if width >= OPEN_VERSION_MIN_WIDTH => format!("Open {v}"),
+        _ => "Open".to_owned(),
+    };
+    let update = match (&row.installed, &row.latest) {
+        (Some(i), Some(l)) => format!("Install {l}, replacing {i}."),
+        (_, Some(l)) => format!("Install {l}."),
+        _ => "Install the latest version.".to_owned(),
+    };
+    (open, update)
+}
+
+/// Tooltip of the Open half: "Open 0.62.0 without updating. 0.63.0 stays available."
+pub(crate) fn open_hint(row: &Row) -> String {
+    match (&row.installed, &row.latest) {
+        (Some(i), Some(l)) => format!("Open {i} without updating. {l} stays available."),
+        _ => "Open the installed version without updating.".to_owned(),
     }
 }
 
@@ -635,6 +687,7 @@ fn more_menu(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Act
             }
         };
         let text = |t: &str| RichText::new(t).size(14.0);
+        item(ui, text("Details"), true, Action::ShowDetails(id.clone()));
         item(ui, text("Choose version"), !row.releases.is_empty() && idle, Action::ChooseVersion(id.clone()));
         item(ui, text("Release notes"), row.notes().is_some(), Action::ShowNotes(id.clone()));
         item(ui, text("Reinstall"), installed && idle, Action::Reinstall(id.clone()));
@@ -725,7 +778,12 @@ fn card(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Action>,
 /// rising 4px over a soft black shadow. The card itself stays put and nothing glows. An app that
 /// isn't installed is drawn in greys until the pointer is over it.
 fn card_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Action>, width: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(width, CARD_HEIGHT), Sense::hover());
+    // Clicks the buttons inside don't take open the app's details.
+    let (rect, response) = ui.allocate_exact_size(vec2(width, CARD_HEIGHT), Sense::click());
+    // A click that only closes an open ⋯ menu doesn't open the details too.
+    if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !egui::Popup::is_any_open(ui.ctx()) {
+        actions.push(Action::ShowDetails(row.app.id.clone()));
+    }
     // The grid lays cards out overlapping; their contents use the normal spacing.
     ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
     let hovered = ui.rect_contains_pointer(rect);
@@ -769,7 +827,10 @@ fn card_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Ac
     );
 
     // Body: icon beside name + publisher badge and tagline; status, date; actions at the bottom.
-    let body = Rect::from_min_max(egui::pos2(rect.left() + CARD_PAD, strip.bottom() + 18.0), rect.max - vec2(CARD_PAD, CARD_PAD));
+    let body = Rect::from_min_max(
+        egui::pos2(rect.left() + CARD_PAD, strip.bottom() + 18.0),
+        rect.max - vec2(CARD_PAD, CARD_PAD),
+    );
     let name_size = 22.0;
     let tagline_size = 13.5;
     in_card(ui, (&row.app.id, "body"), body, Layout::top_down(Align::Min), clip, |ui| {
@@ -794,23 +855,37 @@ fn card_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Ac
                     let name_room = (ui.available_width() - badge_room).max(40.0);
                     ui.scope(|ui| {
                         ui.set_max_width(name_room);
-                        ui.add(egui::Label::new(theme::display_text(&row.app.name, name_size).color(theme::TEXT_STRONG)).truncate());
+                        ui.add(
+                            egui::Label::new(theme::app_name(
+                                &row.app.name,
+                                name_size,
+                                theme::TEXT_STRONG,
+                                theme::app_color(row.app.color),
+                            ))
+                            .truncate(),
+                        );
                     });
                     if let Some(text) = badge_text {
                         badge(ui, &text, theme::ACCENT_INK);
                     }
                 });
-                ui.add(egui::Label::new(RichText::new(&row.app.tagline).size(tagline_size).color(theme::TEXT_MUTED)).truncate());
+                ui.add(
+                    egui::Label::new(RichText::new(&row.app.tagline).size(tagline_size).color(theme::TEXT_MUTED))
+                        .truncate(),
+                );
             });
         });
         ui.add_space(14.0);
         let status = row.status();
         let pinned = prefs.is_pinned(&row.app.id);
         let hidden = prefs.is_hidden(&row.app.id);
-        if status != Status::Installed || pinned || hidden {
+        if status != Status::Installed || pinned || hidden || row.preview {
             ui.horizontal(|ui| {
                 if status != Status::Installed {
                     status_badge(ui, status);
+                }
+                if row.preview {
+                    badge(ui, "Preview", theme::BADGE_UPDATE);
                 }
                 if pinned {
                     badge(ui, "Pinned", theme::TEXT_MUTED);
@@ -824,9 +899,14 @@ fn card_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Ac
         if !row.released.is_empty() {
             ui.label(RichText::new(format!("Last updated: {}", row.released)).size(12.0).color(theme::TEXT_FAINT));
         }
+        if let Some(note) = &row.note {
+            ui.add(egui::Label::new(RichText::new(note).size(12.0).color(theme::TEXT_MUTED)).truncate());
+        }
     });
-    let actions_rect =
-        Rect::from_min_size(egui::pos2(body.left(), body.bottom() - theme::CONTROL_H), vec2(body.width(), theme::CONTROL_H));
+    let actions_rect = Rect::from_min_size(
+        egui::pos2(body.left(), body.bottom() - theme::CONTROL_H),
+        vec2(body.width(), theme::CONTROL_H),
+    );
     in_card(ui, (&row.app.id, "actions"), actions_rect, Layout::left_to_right(Align::Center), clip, |ui| {
         row_actions(ui, row, prefs, actions, body.width() - theme::CONTROL_H - 8.0)
     });
@@ -892,6 +972,11 @@ fn dialogs(ctx: &egui::Context, app: &mut LauncherApp, actions: &mut Vec<Action>
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
     };
     match dialog {
+        Dialog::Details(id) => {
+            if !details(ctx, app, &id, actions) {
+                keep_open = false;
+            }
+        }
         Dialog::Notes(id) => {
             let (title, version, notes) = match app.rows.iter().find(|r| r.app.id == id) {
                 Some(row) => {
@@ -998,6 +1083,18 @@ fn dialogs(ctx: &egui::Context, app: &mut LauncherApp, actions: &mut Vec<Action>
                 *stored = text;
             }
         }
+        Dialog::InstallFolder { id, version, folder } => {
+            let title = name(&id).unwrap_or_else(|| id.clone());
+            let default = app.default_install_dir();
+            let accent =
+                app.rows.iter().find(|r| r.app.id == id).map_or(theme::TEXT_STRONG, |r| theme::app_color(r.app.color));
+            let (open, folder) = install_folder(ctx, &title, accent, &id, &version, folder, &default, actions);
+            if !open {
+                keep_open = false;
+            } else if let Some(Dialog::InstallFolder { folder: stored, .. }) = &mut app.dialog {
+                *stored = folder;
+            }
+        }
         Dialog::Settings => {
             let mut done = false;
             window("Settings".to_owned()).open(&mut keep_open).show(ctx, |ui| {
@@ -1057,5 +1154,325 @@ fn dialogs(ctx: &egui::Context, app: &mut LauncherApp, actions: &mut Vec<Action>
     }
     if !keep_open {
         app.dialog = None;
+    }
+}
+
+/// ArtCraft's install dialog: where a first install goes. Returns (still open, folder text).
+#[allow(clippy::too_many_arguments)]
+fn install_folder(
+    ctx: &egui::Context,
+    title: &str,
+    accent: Color32,
+    id: &str,
+    version: &semver::Version,
+    mut folder: String,
+    default: &std::path::Path,
+    actions: &mut Vec<Action>,
+) -> (bool, String) {
+    let mut open = true;
+    let parsed = crate::model::parse_install_folder(&folder, default);
+    let modal = egui::Modal::new(egui::Id::unique("install-folder"))
+        .backdrop_color(Color32::from_black_alpha(170))
+        .frame(
+            Frame::new().fill(theme::BG).stroke(Stroke::new(1.0, theme::BORDER_STRONG)).inner_margin(Margin::same(36)),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(620.0);
+            ui.spacing_mut().item_spacing = vec2(12.0, 8.0);
+            ui.label(theme::app_name(title, 30.0, theme::TEXT_STRONG, accent));
+            ui.label(caps("Install folder", theme::HUD_SIZE + 2.0).color(theme::TEXT_MUTED));
+            ui.add_space(18.0);
+            ui.label(RichText::new("Install folder").size(16.0).color(theme::TEXT));
+            ui.add(
+                TextEdit::singleline(&mut folder)
+                    .font(FontId::proportional(16.0))
+                    .margin(Margin::symmetric(14, 10))
+                    .background_color(theme::SUNKEN)
+                    .desired_width(f32::INFINITY),
+            );
+            match &parsed {
+                Ok(chosen) => {
+                    let base = chosen.as_deref().unwrap_or(default);
+                    ui.label(RichText::new("Apps are placed inside this folder.").size(15.0).color(theme::TEXT));
+                    ui.label(
+                        RichText::new(format!("{title} {version} goes in {}", base.join(id).display()))
+                            .color(theme::TEXT_MUTED),
+                    );
+                }
+                Err(why) => {
+                    ui.label(RichText::new(*why).size(15.0).color(theme::DANGER));
+                }
+            }
+            ui.horizontal(|ui| {
+                if outline_button(ui, "Browse…", 150.0).clicked() {
+                    actions.push(Action::BrowseInstallFolder);
+                }
+                if outline_button(ui, "Use default", 180.0).clicked() {
+                    folder = default.display().to_string();
+                }
+            });
+            ui.add_space(18.0);
+            ui.horizontal(|ui| {
+                let install = ui.add_enabled_ui(parsed.is_ok(), |ui| solid_button(ui, "Install", 150.0)).inner;
+                if install.clicked() {
+                    actions.push(Action::InstallInto {
+                        id: id.to_owned(),
+                        version: version.clone(),
+                        folder: folder.clone(),
+                    });
+                    open = false;
+                }
+                if outline_button(ui, "Cancel", 135.0).clicked() {
+                    open = false;
+                }
+            });
+        });
+    if modal.should_close() {
+        open = false;
+    }
+    (open, folder)
+}
+
+/// Widest the details modal gets; it fills the window below that, less a margin.
+const DETAILS_MAX_WIDTH: f32 = 1180.0;
+const DETAILS_ICON: f32 = 120.0;
+const DETAILS_ACTIONS: f32 = 330.0;
+
+/// An app's details, opened by clicking its card or row: icon, name, tagline, versions and
+/// actions, links; then the description and numbered features beside the latest release.
+/// ‹ › (or the arrow keys) step through the apps as the library shows them. False once closed.
+fn details(ctx: &egui::Context, app: &mut LauncherApp, id: &str, actions: &mut Vec<Action>) -> bool {
+    let Some(index) = app.rows.iter().position(|r| r.app.id == id) else { return false };
+    let visible = display_order(&app.rows, &app.prefs, app.show_hidden, &app.search);
+    let here = visible.iter().position(|&i| i == index);
+    let neighbour = |delta: isize| -> Option<String> {
+        let at = usize::try_from(here? as isize + delta).ok()?;
+        visible.get(at).map(|&i| app.rows[i].app.id.clone())
+    };
+    let (prev, next) = (neighbour(-1), neighbour(1));
+    let row = &app.rows[index];
+    let prefs = &app.prefs;
+    let screen = ctx.content_rect();
+    let size = vec2((screen.width() - 80.0).clamp(560.0, DETAILS_MAX_WIDTH), (screen.height() - 60.0).max(420.0));
+    let accent = theme::app_color(row.app.color);
+    let mut close = false;
+    let mut go: Option<String> = None;
+
+    let modal = egui::Modal::new(egui::Id::unique("app-details"))
+        .backdrop_color(Color32::from_black_alpha(170))
+        .frame(Frame::new().fill(theme::BG).stroke(theme::border()))
+        .show(ctx, |ui| {
+            ui.set_width(size.x);
+            ui.set_height(size.y);
+            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+
+            // Header, washed in the app's colour, with a rule in that colour along the top.
+            let header = Frame::new()
+                .fill(theme::BG.lerp_to_gamma(accent, 0.10))
+                .inner_margin(Margin::symmetric(28, 22))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(caps("App details", theme::HUD_SIZE).color(theme::TEXT_MUTED));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icons::button(ui, Icon::Close, 34.0, false, true).on_hover_text("Close").clicked() {
+                                close = true;
+                            }
+                            let step = |ui: &mut Ui, icon: Icon, target: &Option<String>, hint: &str| {
+                                ui.add_enabled_ui(target.is_some(), |ui| icons::button(ui, icon, 34.0, false, true))
+                                    .inner
+                                    .on_hover_text(hint)
+                                    .clicked()
+                            };
+                            if step(ui, Icon::ChevronRight, &next, "Next app") {
+                                go.clone_from(&next);
+                            }
+                            if step(ui, Icon::ChevronLeft, &prev, "Previous app") {
+                                go.clone_from(&prev);
+                            }
+                        });
+                    });
+                    ui.add_space(12.0);
+                    ui.horizontal_top(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(DETAILS_ICON, DETAILS_ICON), Sense::hover());
+                        paint_app_icon(ui, row, rect, accent);
+                        ui.add_space(16.0);
+                        let text_width = (ui.available_width() - DETAILS_ACTIONS - 24.0).max(200.0);
+                        ui.vertical(|ui| {
+                            ui.set_width(text_width);
+                            ui.add_space(8.0);
+                            ui.add(
+                                egui::Label::new(theme::app_name(&row.app.name, 40.0, theme::TEXT_STRONG, accent))
+                                    .truncate(),
+                            );
+                            if !row.app.tagline.is_empty() {
+                                ui.label(RichText::new(&row.app.tagline).size(17.0).color(theme::TEXT));
+                            }
+                            ui.label(RichText::new(version_summary(row)).size(14.0).color(theme::TEXT_MUTED));
+                        });
+                        ui.add_space(8.0);
+                        ui.vertical(|ui| {
+                            ui.add_space(46.0);
+                            ui.allocate_ui_with_layout(
+                                vec2(DETAILS_ACTIONS, theme::CONTROL_H),
+                                Layout::left_to_right(Align::Center),
+                                |ui| row_actions(ui, row, prefs, actions, DETAILS_ACTIONS - theme::CONTROL_H - 8.0),
+                            );
+                        });
+                    });
+                    ui.add_space(18.0);
+                    ui.horizontal(|ui| {
+                        let mut link = |ui: &mut Ui, label: &str, url: String| {
+                            if outline_button(ui, label, 0.0).on_hover_text(&url).clicked() {
+                                actions.push(Action::OpenUrl(url));
+                            }
+                        };
+                        if let Some(url) = &row.app.website {
+                            link(ui, "Website ↗", url.clone());
+                        }
+                        link(ui, "GitHub ↗", format!("https://github.com/{}", row.app.repo));
+                        link(ui, "Releases ↗", format!("https://github.com/{}/releases", row.app.repo));
+                    });
+                });
+            let top = header.response.rect;
+            ui.painter().rect_filled(Rect::from_min_size(top.min, vec2(top.width(), 2.0)), 0.0, accent);
+            ui.painter().hline(top.x_range(), top.bottom(), theme::border());
+
+            // Body: description and features | latest release.
+            ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                Frame::new().inner_margin(Margin::symmetric(28, 26)).show(ui, |ui| {
+                    let total = ui.available_width();
+                    let gap = 40.0;
+                    let left = ((total - gap) * 0.6).floor();
+                    let right = total - gap - left;
+                    ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(left);
+                            details_about(ui, row);
+                        });
+                        ui.add_space(gap - ui.spacing().item_spacing.x);
+                        ui.vertical(|ui| {
+                            ui.set_width(right);
+                            let number = if row.app.features.is_empty() { 1 } else { 2 };
+                            details_release(ui, row, number);
+                        });
+                    });
+                });
+            });
+        });
+
+    let keys = ctx.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+    if go.is_none() && !modal.any_popup_open {
+        go = match keys {
+            (true, false) => prev,
+            (false, true) => next,
+            _ => None,
+        };
+    }
+    if close || modal.should_close() {
+        return false;
+    }
+    if let Some(other) = go {
+        app.dialog = Some(Dialog::Details(other));
+    }
+    true
+}
+
+/// "0.62.0 installed → 0.63.0 released · Dec 13, 2026", or why there's nothing to install.
+fn version_summary(row: &Row) -> String {
+    let date = if row.released == "—" { String::new() } else { format!(" · {}", row.released) };
+    let preview = if row.preview { " (preview)" } else { "" };
+    match (&row.installed, &row.latest) {
+        (Some(i), Some(l)) if l > i => format!("{i} installed → {l}{preview} released{date}"),
+        (Some(i), _) => format!("{i} installed{date}"),
+        (None, Some(l)) => format!("{l}{preview} released{date}"),
+        (None, None) => row.note.clone().unwrap_or_else(|| "Checking releases…".to_owned()),
+    }
+}
+
+/// "01 / FEATURES"
+fn section_title(ui: &mut Ui, number: usize, title: &str) {
+    ui.label(caps(&format!("{number:02} / {title}"), theme::HUD_SIZE).color(theme::TEXT_MUTED));
+    ui.add_space(14.0);
+}
+
+/// Left column: the description, then the numbered features.
+fn details_about(ui: &mut Ui, row: &Row) {
+    if !row.app.description.is_empty() {
+        ui.label(RichText::new(&row.app.description).size(15.0).color(theme::TEXT));
+        ui.add_space(26.0);
+    }
+    if row.app.features.is_empty() {
+        if row.app.description.is_empty() {
+            ui.label(
+                RichText::new(
+                    "No description yet. The app's repo can add `description` and `features` to its launcher-entry.json.",
+                )
+                .color(theme::TEXT_MUTED),
+            );
+        }
+        return;
+    }
+    section_title(ui, 1, "Features");
+    ui.spacing_mut().item_spacing.y = 10.0;
+    for (i, feature) in row.app.features.iter().enumerate() {
+        Frame::new().stroke(theme::border()).inner_margin(Margin::same(18)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                ui.label(mono(format!("{:02}", i + 1), 12.0).color(theme::ACCENT_INK));
+                ui.add_space(18.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(&feature.title).size(16.0).family(theme::semibold()).color(theme::TEXT_STRONG),
+                    );
+                    if !feature.text.is_empty() {
+                        ui.label(RichText::new(&feature.text).size(14.0).color(theme::TEXT_MUTED));
+                    }
+                });
+            });
+        });
+    }
+}
+
+/// Right column: version, date, download size and platforms of the newest installable release
+/// (else the newest release), then its notes.
+fn details_release(ui: &mut Ui, row: &Row, number: usize) {
+    section_title(ui, number, "Latest release");
+    let Some(info) = row.notes() else {
+        let text = row.note.as_deref().unwrap_or("Checking releases…");
+        ui.label(RichText::new(text).color(theme::TEXT_MUTED));
+        return;
+    };
+    let platforms = if row.app.platforms.is_empty() { "Windows".to_owned() } else { row.app.platforms.join(", ") };
+    let version = if info.prerelease { format!("{} (preview)", info.version) } else { info.version.to_string() };
+    let published = if info.published.is_empty() { "—".to_owned() } else { info.published.clone() };
+    let size = if info.size > 0 { human_size(info.size) } else { "—".to_owned() };
+    let tile_width = ((ui.available_width() - 12.0) / 2.0).floor();
+    let tile = |ui: &mut Ui, label: &str, value: &str| {
+        Frame::new().stroke(theme::border()).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+            ui.set_width(tile_width - 32.0);
+            ui.label(caps(label, theme::HUD_SIZE).color(theme::TEXT_MUTED));
+            ui.label(RichText::new(value).size(15.0).color(theme::TEXT));
+        });
+    };
+    ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
+    ui.horizontal_top(|ui| {
+        tile(ui, "Version", &version);
+        tile(ui, "Released", &published);
+    });
+    ui.horizontal_top(|ui| {
+        tile(ui, "Download", &size);
+        tile(ui, "Platforms", &platforms);
+    });
+    ui.add_space(14.0);
+    if let Some(issue) = &info.issue {
+        ui.label(RichText::new(format!("Can't be installed: {issue}.")).color(theme::BADGE_UPDATE));
+        ui.add_space(6.0);
+    }
+    let notes = info.notes.trim();
+    if notes.is_empty() {
+        ui.label(RichText::new("No notes were published with this release.").color(theme::TEXT_MUTED));
+    } else {
+        ui.label(RichText::new(notes).size(14.0).color(theme::TEXT));
     }
 }

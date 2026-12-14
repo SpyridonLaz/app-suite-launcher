@@ -4,7 +4,7 @@
 use egui::{Align, Color32, Context, FontFamily, FontSelection, RawInput, RichText, Style, WidgetText};
 use suite_ui::theme;
 
-const SAMPLE: &str = "GitGoing BY SPYRIDONLAZ v0.1.0 → ↗ … Last updated: Dec 12, 2026";
+const SAMPLE: &str = "GitForge BY SPYRIDONLAZ v0.1.0 → ↗ … Last updated: Dec 12, 2026";
 
 const FACES: [&str; 7] =
     ["Inter", "Inter-Medium", "Inter-SemiBold", "Archivo-Display", "GeistMono", "GeistMono-Medium", "GeistMono-Bold"];
@@ -160,8 +160,8 @@ fn button_caps_uppercases_in_mono_bold_at_hud_size() {
 
 #[test]
 fn display_text_keeps_case_in_display_family_with_negative_tracking() {
-    let job = job_of(theme::display_text("GitGoing", 20.0));
-    assert_eq!(job.text, "GitGoing");
+    let job = job_of(theme::display_text("GitForge", 20.0));
+    assert_eq!(job.text, "GitForge");
     let fmt = &job.sections[0].format;
     assert_eq!(fmt.font_id.family, theme::display());
     assert_eq!(fmt.font_id.size, 20.0);

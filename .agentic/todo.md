@@ -1,8 +1,9 @@
 # To do
 
 ## Waiting on the user
+- [ ] Publish the first BitBurrow preview, merge the catalog update and verify installation with prereleases enabled.
 - [ ] Answer the open questions in `decisions.md` → Open
-- [x] First catalog: GitGoing (2026-12-13)
+- [x] First catalog: GitForge (2026-12-13)
 - [ ] List the other AI-built apps for the catalog
 - [x] Create the launcher's GitHub repo and push (2026-12-13, now public)
 - [ ] Add the catalog private key as repo secret `CATALOG_SIGNING_KEY` (file: `%USERPROFILE%\.app-suite\catalog-signing.key`), then delete the file

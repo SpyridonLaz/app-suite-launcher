@@ -7,9 +7,7 @@
 use std::sync::Arc;
 
 use egui::epaint::text::VariationCoords;
-use egui::{
-    Color32, FontData, FontDefinitions, FontFamily, FontId, FontTweak, RichText, Stroke, TextStyle, Visuals,
-};
+use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, FontTweak, RichText, Stroke, TextStyle, Visuals};
 
 const fn hex(rgb: u32) -> Color32 {
     let [_, r, g, b] = rgb.to_be_bytes();
@@ -202,6 +200,44 @@ pub fn mono(text: impl Into<String>, size: f32) -> RichText {
 /// A name or heading in the wide display face, tracked in slightly.
 pub fn display_text(text: impl Into<String>, size: f32) -> RichText {
     RichText::new(text).font(FontId::new(size, display())).extra_letter_spacing(-0.03 * size)
+}
+
+/// Splits a one-word CamelCase name before its last word: `BitBurrow` → (`Bit`, `Burrow`). A name
+/// with spaces or without a lower→upper step stays whole: (`name`, ``).
+pub fn name_split(name: &str) -> (&str, &str) {
+    if name.chars().any(char::is_whitespace) {
+        return (name, "");
+    }
+    let mut cut = None;
+    let mut prev: Option<char> = None;
+    for (i, c) in name.char_indices() {
+        if c.is_uppercase() && prev.is_some_and(char::is_lowercase) {
+            cut = Some(i);
+        }
+        prev = Some(c);
+    }
+    match cut {
+        Some(i) => name.split_at(i),
+        None => (name, ""),
+    }
+}
+
+/// An app's name in the display face, like `display_text`, with its last CamelCase word
+/// (`Forge`, `Burrow`) in the app's colour.
+pub fn app_name(name: &str, size: f32, base: Color32, accent: Color32) -> egui::text::LayoutJob {
+    let (head, tail) = name_split(name);
+    let format = |color| egui::TextFormat {
+        font_id: FontId::new(size, display()),
+        extra_letter_spacing: -0.03 * size,
+        color,
+        ..Default::default()
+    };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(head, 0.0, format(base));
+    if !tail.is_empty() {
+        job.append(tail, 0.0, format(accent));
+    }
+    job
 }
 
 /// An app's catalog colour.

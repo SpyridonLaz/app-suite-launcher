@@ -12,6 +12,8 @@ pub enum Icon {
     Grid,
     More,
     Close,
+    ChevronLeft,
+    ChevronRight,
     ArrowUpRight,
     Settings,
     Minimize,
@@ -70,6 +72,12 @@ pub fn paint(ui: &Ui, icon: Icon, rect: Rect, size: f32, color: Color32) {
             let d = h * 0.7;
             painter.line_segment([c + vec2(-d, -d), c + vec2(d, d)], stroke);
             painter.line_segment([c + vec2(-d, d), c + vec2(d, -d)], stroke);
+        }
+        Icon::ChevronLeft | Icon::ChevronRight => {
+            let d = h * 0.45;
+            let dir = if icon == Icon::ChevronLeft { 1.0 } else { -1.0 };
+            painter.line_segment([c + vec2(dir * d, -2.0 * d), c + vec2(-dir * d, 0.0)], stroke);
+            painter.line_segment([c + vec2(-dir * d, 0.0), c + vec2(dir * d, 2.0 * d)], stroke);
         }
         Icon::Settings => {
             // Gear: a ring with eight teeth and a hub.

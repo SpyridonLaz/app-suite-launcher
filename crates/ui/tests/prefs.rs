@@ -1,5 +1,4 @@
 use semver::Version;
-use suite_core::Catalog;
 use suite_native::ReleaseInfo;
 use suite_ui::model::{Job, LibraryPrefs, Row, display_order, updatable_count};
 use suite_ui::queue::InstallQueue;
@@ -9,15 +8,26 @@ fn v(s: &str) -> Version {
 }
 
 fn rel(version: &str, installable: bool, prerelease: bool) -> ReleaseInfo {
-    ReleaseInfo { version: v(version), published: "Dec 12, 2026".into(), notes: String::new(), prerelease, installable }
+    ReleaseInfo {
+        version: v(version),
+        published: "Dec 12, 2026".into(),
+        notes: String::new(),
+        prerelease,
+        installable,
+        asset: installable.then(|| format!("a-{version}-win-x64.zip")),
+        size: 0,
+        issue: (!installable).then(|| "no Windows package".to_owned()),
+    }
 }
 
 /// A row whose releases are known: `latest` (if any) is the only, installable, stable release.
 fn row(id: &str, name: &str, installed: Option<&str>, latest: Option<&str>) -> Row {
-    let json = format!(
-        r##"{{"schema":1,"apps":[{{"id":"{id}","name":"{name}","repo":"o/n","publisher":"P","color":"#112233","exe":"a.exe"}}]}}"##
-    );
-    let app = Catalog::parse_unverified(json.as_bytes()).unwrap().apps.remove(0);
+    let repo = suite_core::Repo { owner: "o".into(), name: "n".into() };
+    let mut app = suite_core::AppEntry::from_repo(repo, suite_core::Rgb([0x11, 0x22, 0x33])).unwrap();
+    app.id = id.to_owned();
+    app.name = name.to_owned();
+    app.publisher = "P".to_owned();
+    app.exe = Some("a.exe".to_owned());
     let mut r = Row::new(app, installed.map(v));
     r.set_releases(Ok(latest.map(|l| vec![rel(l, true, false)]).unwrap_or_default()));
     r
@@ -199,7 +209,9 @@ fn reinstall_of_current_version_is_queued() {
 fn reinstall_of_a_prerelease_only_app_is_offered() {
     let mut rows = installed_rows();
     let mut q = InstallQueue::default();
-    assert!(rows[3].latest.is_none());
+    // Schema 2: a pre-release-only app offers it as the preview `latest`.
+    assert_eq!(rows[3].latest, Some(v("3.0.0")));
+    assert!(rows[3].preview);
     assert!(q.push(&mut rows, "d", v("3.0.0")));
 }
 

@@ -16,10 +16,12 @@ Never re-propose a rejected or superseded idea without new information.
 | Default view | **[List view (as in the screenshot), grid toggle]** · grid first |
 
 ## Standing
+- 2026-12-14 — The catalog holds only what the launcher must decide (which repos, their colour); everything an app says about itself lives in its repo's `launcher-entry.json` and GitHub metadata, read at the release tag. Why: the old catalog duplicated app data and drifted (a repo rename broke installs silently). Same model as Obtainium and the Tauri/Velopack/cargo-dist manifests. Install id = repo name lowercased, so a repo rename changes the install folder.
 | Date | Decision | Why |
 |---|---|---|
 | 2026-12-12 | Launcher + installer/updater (not a bare quick-launcher) | User choice |
 | 2026-12-12 | Windows only; apps are packaged exes | User choice |
+| 2026-12-14 | Reserve id bitburrow for SpyridonLaz/bitburrow, with bitburrow.exe as its entry point | User-approved launcher onboarding |
 | 2026-12-12 | Rust + egui, written from scratch; craft-launcher used only as reference | User choice after seeing craft-launcher is pure Rust/egui (replaces the earlier Tauri pick) |
 | 2026-12-12 | Each app publishes to its own GitHub Releases | User choice |
 | 2026-12-12 | Catalog file lives in the launcher's own repo | User choice ("catalog file inside the same repo", read as the launcher repo) |

@@ -7,7 +7,9 @@ pub mod queue;
 pub mod theme;
 mod view;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use semver::Version;
@@ -15,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use suite_core::AppEntry;
 use suite_native::{Backend, Command, Event, LAUNCHER_VERSION, Paths, Stage};
 
-use crate::model::{LibraryPrefs, Row};
+use crate::model::{AppIcon, LibraryPrefs, Row};
 use crate::queue::{Cancelled, InstallQueue};
 
 const STORAGE_KEY: &str = "app-suite-launcher.ui";
@@ -41,12 +43,22 @@ struct Persisted {
 pub(crate) enum Action {
     Queue(String),
     QueueVersion(String, Version),
+    /// "Browse…" in the install-folder dialog (needs the window, so it runs in `ui()`).
+    BrowseInstallFolder,
+    /// "Install" in the install-folder dialog: `folder` is its text, as typed or picked.
+    InstallInto {
+        id: String,
+        version: Version,
+        folder: String,
+    },
     QueueAllUpdates,
     Cancel(String),
     Open(String),
     Reinstall(String),
     ChooseVersion(String),
     ShowNotes(String),
+    /// Open the app's details (a click on its card or row).
+    ShowDetails(String),
     EditLaunchOptions(String),
     SaveLaunchOptions(String, String),
     ShowInExplorer(String),
@@ -71,10 +83,20 @@ pub(crate) enum Action {
 /// The one dialog that can be open.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Dialog {
+    Details(String),
     Notes(String),
     Versions(String),
     ConfirmUninstall(String),
-    LaunchOptions { id: String, text: String },
+    LaunchOptions {
+        id: String,
+        text: String,
+    },
+    /// Where to put an app's first install; `folder` is the text field.
+    InstallFolder {
+        id: String,
+        version: Version,
+        folder: String,
+    },
     Settings,
 }
 
@@ -137,6 +159,10 @@ pub struct LauncherApp {
     loading: bool,
     /// When the app list last arrived (footer: "Checked 3 min ago").
     last_checked: Option<std::time::Instant>,
+    /// Icons that arrived since the last frame, decoded where a `Context` is at hand.
+    pending_icons: Vec<(String, Arc<[u8]>)>,
+    /// Folder picked for a queued first install, handed to the backend when the job starts.
+    install_folders: HashMap<String, PathBuf>,
 }
 
 impl LauncherApp {
@@ -167,6 +193,8 @@ impl LauncherApp {
             status_line: "Loading the app list…".to_owned(),
             loading: true,
             last_checked: None,
+            pending_icons: Vec::new(),
+            install_folders: HashMap::new(),
         }
     }
 
@@ -212,16 +240,53 @@ impl LauncherApp {
         self.row(id).map_or_else(|| id.to_owned(), |r| r.app.name.clone())
     }
 
-    fn enqueue(&mut self, id: &str, version: Version) {
-        if self.queue.push(&mut self.rows, id, version) {
+    /// The launcher's own `apps\` folder.
+    pub(crate) fn default_install_dir(&self) -> PathBuf {
+        self.backend.paths().apps_dir()
+    }
+
+    /// A first install asks where to put the app; anything already installed stays where it is.
+    fn install_or_ask(&mut self, id: String, version: Version) {
+        let first = self.row(&id).is_some_and(|r| r.installed.is_none());
+        if first {
+            let folder = self.prefs.install_dir.clone().unwrap_or_else(|| self.default_install_dir());
+            self.dialog = Some(Dialog::InstallFolder { id, version, folder: folder.display().to_string() });
+        } else {
+            self.enqueue(&id, version);
+        }
+    }
+
+    /// Queues the job; false when the queue refused it (already queued, or the version isn't offered).
+    fn enqueue(&mut self, id: &str, version: Version) -> bool {
+        let queued = self.queue.push(&mut self.rows, id, version);
+        if queued {
             self.start_next();
+        }
+        queued
+    }
+
+    /// Windows' folder picker for the install dialog, on top of the launcher window. It is modal,
+    /// so the launcher waits while it is open.
+    fn browse_install_folder(&mut self, window: &eframe::Frame) {
+        let Some(Dialog::InstallFolder { id, folder, .. }) = &self.dialog else { return };
+        let title = self.name(id);
+        let start = PathBuf::from(folder.trim().trim_matches('"'));
+        let mut picker = rfd::FileDialog::new().set_title(format!("Install folder for {title}")).set_parent(window);
+        if start.is_dir() {
+            picker = picker.set_directory(&start);
+        }
+        if let Some(picked) = picker.pick_folder()
+            && let Some(Dialog::InstallFolder { folder, .. }) = &mut self.dialog
+        {
+            *folder = picked.display().to_string();
         }
     }
 
     /// Hands the next queued job to the backend, if none is running.
     fn start_next(&mut self) {
         if let Some((id, version)) = self.queue.pump(&mut self.rows) {
-            self.backend.send(Command::Install { id, version });
+            let folder = self.install_folders.remove(&id);
+            self.backend.send(Command::Install { id, version, folder });
         }
     }
 
@@ -229,10 +294,37 @@ impl LauncherApp {
         match action {
             Action::Queue(id) => {
                 if let Some(version) = self.row(&id).filter(|r| r.can_queue()).and_then(|r| r.latest.clone()) {
-                    self.enqueue(&id, version);
+                    self.install_or_ask(id, version);
                 }
             }
-            Action::QueueVersion(id, version) => self.enqueue(&id, version),
+            Action::QueueVersion(id, version) => self.install_or_ask(id, version),
+            Action::InstallInto { id, version, folder } => {
+                let default = self.default_install_dir();
+                match model::parse_install_folder(&folder, &default) {
+                    Ok(chosen) => {
+                        self.prefs.install_dir.clone_from(&chosen);
+                        // Picked while the dialog was open: someone may have installed it meanwhile.
+                        if self.row(&id).is_some_and(|r| r.installed.is_none() && r.job.is_none()) {
+                            match chosen {
+                                Some(dir) => {
+                                    self.install_folders.insert(id.clone(), dir);
+                                }
+                                None => {
+                                    self.install_folders.remove(&id);
+                                }
+                            }
+                            if !self.enqueue(&id, version.clone()) {
+                                self.install_folders.remove(&id);
+                                self.status_line =
+                                    format!("{} {version} can't be installed right now. Try again.", self.name(&id));
+                            }
+                        } else {
+                            self.status_line = format!("{} is already installed or being installed.", self.name(&id));
+                        }
+                    }
+                    Err(why) => self.status_line = why.to_owned(),
+                }
+            }
             Action::QueueAllUpdates => {
                 let updates: Vec<(String, Version)> = self
                     .rows
@@ -249,7 +341,10 @@ impl LauncherApp {
                     self.backend.send(Command::CancelInstall);
                     self.status_line = format!("Cancelling {}…", self.name(&id));
                 }
-                Cancelled::Removed | Cancelled::NotQueued => {}
+                Cancelled::Removed => {
+                    self.install_folders.remove(&id);
+                }
+                Cancelled::NotQueued => {}
             },
             Action::Reinstall(id) => {
                 let installed = self.row(&id).filter(|r| r.job.is_none()).and_then(|r| r.installed.clone());
@@ -277,6 +372,7 @@ impl LauncherApp {
             }
             Action::ChooseVersion(id) => self.dialog = Some(Dialog::Versions(id)),
             Action::ShowNotes(id) => self.dialog = Some(Dialog::Notes(id)),
+            Action::ShowDetails(id) => self.dialog = Some(Dialog::Details(id)),
             Action::EditLaunchOptions(id) => {
                 let text = self.prefs.launch_args.get(&id).cloned().unwrap_or_default();
                 self.dialog = Some(Dialog::LaunchOptions { id, text });
@@ -329,6 +425,8 @@ impl LauncherApp {
             }
             // Handled in `ui()`, which can close the window.
             Action::RestartLauncher => {}
+            // Handled in `ui()`, which has the window to put the picker on.
+            Action::BrowseInstallFolder => {}
             Action::OpenSettings => self.dialog = Some(Dialog::Settings),
             Action::CheckLauncher => {
                 if self.launcher_check != LauncherCheck::Checking {
@@ -363,6 +461,15 @@ impl LauncherApp {
                     self.last_checked = Some(std::time::Instant::now());
                 }
                 self.status_line = catalog_warning.unwrap_or_else(|| "App list up to date.".to_owned());
+            }
+            Event::AppInfo { app, icon } => {
+                if let Some(row) = self.rows.iter_mut().find(|r| r.app.id == app.id) {
+                    row.app = *app;
+                    match icon {
+                        Some(bytes) => self.pending_icons.push((row.app.id.clone(), bytes)),
+                        None => row.icon = None,
+                    }
+                }
             }
             Event::Releases { id, result } => {
                 if let Some(row) = self.rows.iter_mut().find(|r| r.app.id == id) {
@@ -493,11 +600,17 @@ impl LauncherApp {
 }
 
 impl eframe::App for LauncherApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let mut urls = Vec::new();
         while let Ok(event) = self.events.try_recv() {
             if let Some(url) = self.apply(event) {
                 urls.push(url);
+            }
+        }
+        for (id, bytes) in std::mem::take(&mut self.pending_icons) {
+            let icon = decode_icon(ui.ctx(), &id, &bytes);
+            if let Some(row) = self.rows.iter_mut().find(|r| r.app.id == id) {
+                row.icon = icon;
             }
         }
         if let Account::Pending { code, .. } = &self.account
@@ -512,6 +625,7 @@ impl eframe::App for LauncherApp {
             match &action {
                 Action::OpenUrl(url) => urls.push(url.clone()),
                 Action::RestartLauncher => self.restart(ui.ctx()),
+                Action::BrowseInstallFolder => self.browse_install_folder(frame),
                 _ => {}
             }
             self.handle(action);
@@ -524,6 +638,20 @@ impl eframe::App for LauncherApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, STORAGE_KEY, &Persisted { view: self.view, prefs: self.prefs.clone() });
     }
+}
+
+/// A PNG icon as a texture; `None` if it doesn't decode or is larger than 1024×1024.
+fn decode_icon(ctx: &egui::Context, id: &str, bytes: &[u8]) -> Option<AppIcon> {
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(1024);
+    limits.max_image_height = Some(1024);
+    limits.max_alloc = Some(16 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?.to_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    let colour = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+    Some(AppIcon(ctx.load_texture(format!("app-icon-{id}"), colour, egui::TextureOptions::LINEAR)))
 }
 
 /// One bar over download (85%), check and unpack.

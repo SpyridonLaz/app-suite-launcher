@@ -1,17 +1,17 @@
 use serde_json::{Value, json};
-use suite_core::Catalog;
+use suite_core::Manifest;
 
+/// Parses a manifest with just a `website`; Ok(website) or Err(warning) when it was dropped.
 fn entry(website: Option<Value>) -> Result<Option<String>, String> {
-    let mut r = json!({"id": "cand", "name": "N", "repo": "o/n", "publisher": "P", "color": "#112233", "exe": "a.exe"});
+    let mut obj = json!({"name": "N"});
     if let Some(w) = website {
-        r["website"] = w;
+        obj["website"] = w;
     }
-    let good = json!({"id": "good", "name": "N", "repo": "o/n", "publisher": "P", "color": "#112233", "exe": "a.exe"});
-    let bytes = serde_json::to_vec(&json!({"schema": 1, "apps": [good, r]})).unwrap();
-    let c = Catalog::parse_unverified(&bytes).unwrap();
-    match c.skipped.first() {
-        Some(e) => Err(e.reason.clone()),
-        None => Ok(c.apps[1].website.clone()),
+    let m = Manifest::parse(&serde_json::to_vec(&obj).unwrap()).unwrap();
+    assert_eq!(m.name.as_deref(), Some("N"), "a bad website never affects other fields");
+    match m.warnings.first() {
+        Some(w) => Err(w.clone()),
+        None => Ok(m.website),
     }
 }
 
@@ -42,9 +42,8 @@ fn valid_websites_are_kept_verbatim() {
 }
 
 #[test]
-fn invalid_websites_skip_the_row() {
+fn invalid_websites_are_dropped_with_a_warning() {
     for u in [
-        "",
         "http://example.com",
         "https:/example.com",
         "https:",
@@ -65,8 +64,6 @@ fn invalid_websites_skip_the_row() {
         "https://example.com/a b",
         "https://example.com/\n",
         "https://example.com/\t",
-        " https://example.com",
-        "https://example.com ",
         "https://example.com/\u{7}",
         "https://exa\u{a0}mple.com",
     ] {
@@ -75,7 +72,12 @@ fn invalid_websites_skip_the_row() {
 }
 
 #[test]
-fn non_string_website_skips_the_row() {
+fn empty_website_is_none_not_a_warning() {
+    assert_eq!(site(""), Ok(None));
+}
+
+#[test]
+fn non_string_website_is_dropped_with_a_warning() {
     assert!(entry(Some(json!(5))).is_err());
 }
 
@@ -83,7 +85,7 @@ fn non_string_website_skips_the_row() {
 fn website_length_boundary() {
     let ok = format!("https://example.com/{}", "a".repeat(200 - 20));
     assert_eq!(ok.len(), 200);
-    assert!(site(&ok).is_ok());
+    assert!(site(&ok).unwrap().is_some());
     assert!(site(&format!("{ok}a")).is_err());
 }
 
@@ -92,16 +94,4 @@ fn website_length_boundary() {
 fn assumption_uppercase_scheme_is_rejected() {
     assert!(site("HTTPS://example.com").is_err());
     assert!(site("Https://example.com").is_err());
-}
-
-#[test]
-fn bad_website_skips_only_that_row() {
-    let good = json!({"id": "good", "name": "N", "repo": "o/n", "publisher": "P", "color": "#112233", "exe": "a.exe"});
-    let mut bad = good.clone();
-    bad["id"] = json!("bad");
-    bad["website"] = json!("http://x.com");
-    let bytes = serde_json::to_vec(&json!({"schema": 1, "apps": [bad, good]})).unwrap();
-    let c = Catalog::parse_unverified(&bytes).unwrap();
-    assert_eq!(c.apps.len(), 1);
-    assert_eq!(c.skipped[0].id.as_deref(), Some("bad"));
 }

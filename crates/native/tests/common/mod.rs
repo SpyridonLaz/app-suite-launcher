@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use suite_core::{AppEntry, Catalog};
+use suite_core::{AppEntry, Repo, Rgb};
 use suite_native::github::{Asset, Release};
 
 // ---------- temp dirs ----------
@@ -225,11 +225,14 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 // ---------- catalog / release fixtures ----------
 
+/// An entry for repo `o/app` that installs as `id` with `exe` as its executable.
 pub fn app(id: &str, exe: &str) -> AppEntry {
-    let json = format!(
-        r##"{{"schema":1,"apps":[{{"id":"{id}","name":"Demo","repo":"o/app","publisher":"P","color":"#112233","exe":"{exe}"}}]}}"##
-    );
-    Catalog::parse_unverified(json.as_bytes()).unwrap().apps.remove(0)
+    let repo = Repo { owner: "o".into(), name: "app".into() };
+    let mut entry = AppEntry::from_repo(repo, Rgb([0x11, 0x22, 0x33])).unwrap();
+    entry.id = id.to_owned();
+    entry.name = "Demo".to_owned();
+    entry.exe = Some(exe.to_owned());
+    entry
 }
 
 pub const PKG_ID: u64 = 11;

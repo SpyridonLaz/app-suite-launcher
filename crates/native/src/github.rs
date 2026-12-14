@@ -24,6 +24,8 @@ pub enum FetchError {
     /// 401/403 without a rate-limit reason: the token was refused or lacks access.
     Denied,
     RateLimited,
+    /// 301/302/307/308 from the API: the repo was renamed or moved (redirects aren't followed).
+    Moved,
     Http(u16),
     Network(String),
     TooLarge,
@@ -38,6 +40,7 @@ impl fmt::Display for FetchError {
             Self::NotFound => f.write_str("not found, or no access"),
             Self::Denied => f.write_str("access denied"),
             Self::RateLimited => f.write_str("GitHub rate limit reached; sign in or try again later"),
+            Self::Moved => f.write_str("the repo was renamed or moved; update its name in the catalog"),
             Self::Http(code) => write!(f, "GitHub answered HTTP {code}"),
             Self::Network(e) => write!(f, "network error: {e}"),
             Self::TooLarge => f.write_str("response too large"),
@@ -73,6 +76,28 @@ pub struct Release {
     pub published_at: Option<String>,
     #[serde(default)]
     pub assets: Vec<Asset>,
+}
+
+/// The parts of `GET /repos/{repo}` the launcher uses.
+#[derive(Debug, Clone, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
+pub struct RepoAbout {
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub homepage: Option<String>,
+}
+
+/// Percent-encodes everything but `A-Z a-z 0-9 - . _ ~` (one path segment or query value).
+pub fn encode_component(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// One authenticated-or-anonymous GitHub client. Cheap to share behind an `Arc`.
@@ -151,6 +176,9 @@ impl Client {
                 .map(|(_, body)| body)
                 .ok_or_else(|| FetchError::BadResponse("304 without a cached copy".into()));
         }
+        if matches!(response.status(), 301 | 302 | 307 | 308) {
+            return Err(FetchError::Moved);
+        }
         if response.status() != 200 {
             return Err(FetchError::Http(response.status()));
         }
@@ -173,6 +201,20 @@ impl Client {
     /// The raw bytes of `path` in `repo` at `branch` (Contents API).
     pub fn repo_file(&self, repo: &str, path: &str, branch: &str) -> Result<Vec<u8>, FetchError> {
         self.get_api_bytes(&format!("/repos/{repo}/contents/{path}?ref={branch}"), "application/vnd.github.raw")
+    }
+
+    /// The raw bytes of `path` in `repo` at `reference` (a tag or branch; `None`: the default
+    /// branch). Path parts and the reference are percent-encoded.
+    pub fn repo_file_at(&self, repo: &str, path: &str, reference: Option<&str>) -> Result<Vec<u8>, FetchError> {
+        let path = path.split('/').map(encode_component).collect::<Vec<_>>().join("/");
+        let query = reference.map(|r| format!("?ref={}", encode_component(r))).unwrap_or_default();
+        self.get_api_bytes(&format!("/repos/{repo}/contents/{path}{query}"), "application/vnd.github.raw")
+    }
+
+    /// The repo's GitHub "About": description and homepage.
+    pub fn repo_about(&self, repo: &str) -> Result<RepoAbout, FetchError> {
+        let body = self.get_api_bytes(&format!("/repos/{repo}"), "application/vnd.github+json")?;
+        serde_json::from_slice(&body).map_err(|e| FetchError::BadResponse(e.to_string()))
     }
 
     /// Downloads a release asset into `out`, at most `max_bytes`. `on_chunk(bytes_so_far)` is

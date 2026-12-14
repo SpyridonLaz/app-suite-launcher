@@ -12,8 +12,11 @@ pub const PUBLIC_KEY_HEX: &str = include_str!("../../core/assets/catalog.pub");
 /// The catalog as it was when this launcher was built; trusted because it ships inside the exe.
 const BUNDLED_CATALOG: &[u8] = include_bytes!("../../../catalog/apps.json");
 
-pub const CATALOG_PATH: &str = "catalog/apps.json";
-pub const SIGNATURE_PATH: &str = "catalog/apps.json.sig";
+/// Schema 2 (repo + colour rows). Launchers up to 0.4.x read the old `apps.json`, no longer published.
+pub const CATALOG_PATH: &str = "catalog/apps.v2.json";
+pub const SIGNATURE_PATH: &str = "catalog/apps.v2.json.sig";
+const CACHE_FILE: &str = "apps.v2.json";
+const CACHE_SIG_FILE: &str = "apps.v2.json.sig";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -71,13 +74,13 @@ fn fetch_verified(
 
 fn save_cache(dir: &Path, bytes: &[u8], sig: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join("apps.json"), bytes)?;
-    std::fs::write(dir.join("apps.json.sig"), sig)
+    std::fs::write(dir.join(CACHE_FILE), bytes)?;
+    std::fs::write(dir.join(CACHE_SIG_FILE), sig)
 }
 
 /// The cached copy, only if its signature still checks out.
 pub fn load_cache(dir: &Path, key: &CatalogKey) -> Option<Catalog> {
-    let bytes = std::fs::read(dir.join("apps.json")).ok()?;
-    let sig = std::fs::read_to_string(dir.join("apps.json.sig")).ok()?;
+    let bytes = std::fs::read(dir.join(CACHE_FILE)).ok()?;
+    let sig = std::fs::read_to_string(dir.join(CACHE_SIG_FILE)).ok()?;
     Catalog::parse_signed(&bytes, &sig, key).ok()
 }

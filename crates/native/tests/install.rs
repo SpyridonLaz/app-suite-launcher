@@ -236,21 +236,22 @@ fn uppercase_digest_in_sums_is_accepted() {
 }
 
 #[test]
-fn missing_package_asset_is_reported_by_name() {
+fn release_without_a_windows_package_is_reported() {
+    // Schema 2: the package is any `*-win-x64.zip`; none at all is `NoPackage`.
     let f = fixture();
     publish(&f.server, "demo", "1.0.0", &good_zip("x"), None);
     let rel = release("v1.0.0", &[(SUMS_ID, "SHA256SUMS.txt")]);
-    assert_eq!(run(&f, "1.0.0", &rel), Err(InstallError::MissingAsset("demo-1.0.0-win-x64.zip".into())));
+    assert_eq!(run(&f, "1.0.0", &rel), Err(InstallError::NoPackage(suite_core::AssetIssue::NoWindowsPackage)));
     assert_clean(&f);
     assert!(f.server.requests().is_empty(), "no download before the assets are known to be complete");
 }
 
 #[test]
-fn package_with_a_different_name_is_not_used() {
+fn package_not_ending_in_win_x64_zip_is_not_used() {
     let f = fixture();
     publish(&f.server, "demo", "1.0.0", &good_zip("x"), None);
-    let rel = release("v1.0.0", &[(PKG_ID, "demo-1.0.1-win-x64.zip"), (SUMS_ID, "SHA256SUMS.txt")]);
-    assert!(matches!(run(&f, "1.0.0", &rel), Err(InstallError::MissingAsset(_))));
+    let rel = release("v1.0.0", &[(PKG_ID, "demo-1.0.0-linux.zip"), (SUMS_ID, "SHA256SUMS.txt")]);
+    assert!(matches!(run(&f, "1.0.0", &rel), Err(InstallError::NoPackage(_))));
 }
 
 #[test]
@@ -306,7 +307,8 @@ fn package_larger_than_the_cap_is_refused_before_downloading() {
 #[test]
 fn missing_exe_in_the_zip_installs_nothing() {
     let f = fixture();
-    let zip = build_zip(&[Entry::File("other.exe", b"x")]);
+    // Two root exes and neither is the named one (a single one would be used instead).
+    let zip = build_zip(&[Entry::File("other.exe", b"x"), Entry::File("another.exe", b"x")]);
     let rel = publish(&f.server, "demo", "1.0.0", &zip, None);
     assert_eq!(run(&f, "1.0.0", &rel), Err(InstallError::MissingExe("demo.exe".into())));
     assert_clean(&f);

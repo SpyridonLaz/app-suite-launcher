@@ -48,14 +48,30 @@ impl Status {
     }
 }
 
+/// An app's icon, uploaded to the GPU.
+#[derive(Clone)]
+pub struct AppIcon(pub egui::TextureHandle);
+
+impl std::fmt::Debug for AppIcon {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AppIcon")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Row {
     pub app: AppEntry,
+    /// The repo's icon, when it has one; otherwise the letter tile is drawn.
+    pub icon: Option<AppIcon>,
     pub installed: Option<Version>,
-    /// Newest installable stable release.
+    /// Newest installable stable release; with none, the newest installable pre-release.
     pub latest: Option<Version>,
-    /// Release date of `latest`, already formatted for display.
+    /// `latest` is a pre-release (there is no installable stable one).
+    pub preview: bool,
+    /// Date of the newest release (stable first), already formatted; "—" when unknown.
     pub released: String,
+    /// Why there is nothing to install, when there isn't ("v0.2.0: no Windows package…").
+    pub note: Option<String>,
     pub job: Option<Job>,
     /// Every SemVer release, newest first (for "Choose version" and release notes).
     pub releases: Vec<ReleaseInfo>,
@@ -70,9 +86,12 @@ impl Row {
     pub fn new(app: AppEntry, installed: Option<Version>) -> Self {
         Self {
             app,
+            icon: None,
             installed,
             latest: None,
+            preview: false,
             released: "—".to_owned(),
+            note: None,
             job: None,
             releases: Vec::new(),
             problem: None,
@@ -85,22 +104,40 @@ impl Row {
         self.checking = false;
         match result {
             Ok(releases) => {
-                let newest = releases
-                    .iter()
-                    .filter(|r| r.installable && !r.prerelease)
-                    .max_by(|a, b| a.version.cmp_precedence(&b.version));
-                self.latest = newest.map(|r| r.version.clone());
-                self.released = newest.map_or_else(
-                    || "—".to_owned(),
-                    |r| if r.published.is_empty() { "—".to_owned() } else { r.published.clone() },
-                );
+                let newest = |stable: bool, installable_only: bool| {
+                    releases
+                        .iter()
+                        .filter(|r| r.prerelease != stable && (r.installable || !installable_only))
+                        .max_by(|a, b| a.version.cmp_precedence(&b.version))
+                };
+                let stable = newest(true, true);
+                let preview = newest(false, true);
+                let chosen = stable.or(preview);
+                self.latest = chosen.map(|r| r.version.clone());
+                self.preview = stable.is_none() && preview.is_some();
+                // "Last updated": the release on offer, else the newest release (installable or not).
+                let headline = newest(true, false).or_else(|| newest(false, false));
+                self.released = chosen
+                    .or(headline)
+                    .map(|r| r.published.clone())
+                    .filter(|p| !p.is_empty())
+                    .unwrap_or_else(|| "—".to_owned());
+                self.note = match (chosen, headline) {
+                    (Some(_), _) => None,
+                    (None, None) => Some("No releases yet".to_owned()),
+                    (None, Some(r)) => {
+                        Some(format!("v{}: {}", r.version, r.issue.as_deref().unwrap_or("can't be installed")))
+                    }
+                };
                 self.releases = releases;
                 self.problem = None;
             }
             // No access (e.g. after signing out): what was known no longer applies.
             Err(RepoProblem::NoAccess) => {
                 self.latest = None;
+                self.preview = false;
                 self.released = "—".to_owned();
+                self.note = None;
                 self.releases.clear();
                 self.problem = Some(RepoProblem::NoAccess);
             }
@@ -177,6 +214,25 @@ pub struct LibraryPrefs {
     pub hidden: Vec<String>,
     /// Extra command-line arguments per app id, passed when the app is opened.
     pub launch_args: std::collections::BTreeMap<String, String>,
+    /// The folder picked last in the install dialog, offered for the next first install.
+    /// `None`: the launcher's own `apps\` folder.
+    pub install_dir: Option<std::path::PathBuf>,
+}
+
+/// Reads the install dialog's folder text. `Ok(None)`: the launcher's own folder (`default`),
+/// whether left empty or typed out. `Ok(Some(path))`: another full path. Surrounding spaces and
+/// quotes (a pasted `"D:\Apps"`) are ignored.
+pub fn parse_install_folder(text: &str, default: &std::path::Path) -> Result<Option<std::path::PathBuf>, &'static str> {
+    let text = text.trim().trim_matches('"').trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let path = std::path::PathBuf::from(text);
+    if !path.is_absolute() {
+        return Err("Enter a full path, like D:\\Apps.");
+    }
+    let norm = |p: &std::path::Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
+    Ok((norm(&path) != norm(default)).then_some(path))
 }
 
 impl LibraryPrefs {
@@ -242,5 +298,20 @@ pub fn checked_ago(seconds: u64) -> String {
         0..60 => "just now".to_owned(),
         60..3600 => format!("{} min ago", seconds / 60),
         _ => format!("{} h ago", seconds / 3600),
+    }
+}
+
+/// `1 KB`, `12.4 MB`, `1.2 GB`.
+pub fn human_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    let b = bytes as f64;
+    if b < KB {
+        format!("{bytes} B")
+    } else if b < KB * KB {
+        format!("{:.0} KB", b / KB)
+    } else if b < KB * KB * KB {
+        format!("{:.1} MB", b / KB / KB)
+    } else {
+        format!("{:.1} GB", b / KB / KB / KB)
     }
 }

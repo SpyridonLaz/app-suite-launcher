@@ -2,6 +2,7 @@
 //! downloads, checksum-verified installs, launching, uninstalling, optional GitHub sign-in, and
 //! the local state file. Pure rules (catalog validation, checksums, versions) stay in `suite-core`.
 
+pub mod app_meta;
 pub mod auth;
 pub mod backend;
 pub mod catalog;

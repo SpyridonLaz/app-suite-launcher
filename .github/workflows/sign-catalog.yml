@@ -29,8 +29,10 @@ jobs:
           CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
         run: cargo run --quiet --release -p catalog-sign -- sign catalog/apps.json catalog/apps.json.sig
       - name: Publish the signed catalog to the catalog branch
-        # Launchers from 0.4.0 read the `catalog` branch. It holds exactly the two files, list and
-        # signature, written in one commit, so a launcher never sees one without the other.
+        # Launchers from 0.5.0 read `catalog/apps.v2.json` (schema 2: repo + colour) on the `catalog`
+        # branch, written with its signature in one commit, so a launcher never sees one without the
+        # other. The schema-1 list is no longer published: 0.4.x launchers keep their cached copy
+        # until they update themselves.
         env:
           TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -48,11 +50,12 @@ jobs:
           publish="$RUNNER_TEMP/catalog-branch"
           rm -rf "$publish"
           mkdir -p "$publish/catalog"
-          cp catalog/apps.json catalog/apps.json.sig "$publish/catalog/"
+          cp catalog/apps.json "$publish/catalog/apps.v2.json"
+          cp catalog/apps.json.sig "$publish/catalog/apps.v2.json.sig"
           printf '* -text\n' > "$publish/.gitattributes"
           cd "$publish"
           git init --quiet --initial-branch=catalog
-          git add .gitattributes catalog/apps.json catalog/apps.json.sig
+          git add .gitattributes catalog/apps.v2.json catalog/apps.v2.json.sig
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit --quiet -m "Catalog from ${GITHUB_SHA::7}"
           git push --force "https://x-access-token:${TOKEN}@github.com/${REPO}.git" catalog:catalog

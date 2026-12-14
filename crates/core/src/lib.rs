@@ -7,6 +7,8 @@ pub mod catalog;
 pub mod checksums;
 pub mod version;
 
-pub use catalog::{AppEntry, Catalog, CatalogError, CatalogKey, Repo, Rgb, RowError, SignatureError};
+pub use catalog::{
+    AppEntry, AssetIssue, Catalog, CatalogError, CatalogKey, Feature, Manifest, Repo, Rgb, RowError, SignatureError,
+};
 pub use checksums::{ChecksumError, Sha256Sums};
 pub use version::UpdateState;

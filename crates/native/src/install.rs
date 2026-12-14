@@ -1,6 +1,10 @@
 //! Download → SHA-256 check → bounded, path-checked extract → atomic swap into
-//! `apps\<id>\<version>\` → state.json. Nothing is extracted before the checksum matches, and the
-//! previous version stays in place until the new one is complete.
+//! `<folder>\<id>\<version>\` → state.json. Nothing is extracted before the checksum matches, and
+//! the previous version stays in place until the new one is complete.
+//!
+//! `<folder>` is the launcher's own `apps\` unless the user picked another folder for the app's first
+//! install. A picked folder gets a `MARKER` file in `<folder>\<id>\`; the launcher never writes into,
+//! cleans up or deletes a `<folder>\<id>\` that it didn't create.
 
 use std::fmt;
 use std::fs::{self, File};
@@ -10,7 +14,7 @@ use std::path::{Path, PathBuf};
 use semver::Version;
 use sha2::{Digest, Sha256};
 use suite_core::checksums::MAX_SUMS_BYTES;
-use suite_core::{AppEntry, Sha256Sums};
+use suite_core::{AppEntry, AssetIssue, Sha256Sums};
 
 use crate::github::{Client, FetchError, Release};
 use crate::paths::Paths;
@@ -22,6 +26,8 @@ pub const MAX_PACKAGE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// Largest total size after extraction.
 pub const MAX_UNPACKED_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 pub const MAX_ENTRIES: usize = 100_000;
+/// Marks `<picked folder>\<id>\` as made by the launcher.
+pub const MARKER: &str = ".app-suite";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -33,14 +39,23 @@ pub enum Stage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallError {
     MissingAsset(String),
+    /// The release has no package this launcher can pick for the app.
+    NoPackage(AssetIssue),
     Fetch(FetchError),
     Checksums(String),
     ChecksumMismatch,
     UnsafeEntry(String),
     TooLarge,
     MissingExe(String),
+    /// No exe was named and the package root doesn't hold exactly one `.exe`.
+    NoExe(String),
     /// The installed copy couldn't be replaced, usually because the app is running.
     InUse(String),
+    /// The picked folder isn't usable: not absolute, or it already holds a `<id>` folder the
+    /// launcher didn't create.
+    BadFolder(String),
+    /// The picked folder can't be written to (e.g. Program Files without admin rights).
+    NoWriteAccess(String),
     Io(String),
     Cancelled,
 }
@@ -49,6 +64,8 @@ impl fmt::Display for InstallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingAsset(name) => write!(f, "the release has no `{name}`"),
+            Self::NoPackage(issue) => issue.fmt(f),
+            Self::NoExe(why) => write!(f, "can't tell which program to start: {why}"),
             Self::Fetch(e) => write!(f, "download failed: {e}"),
             Self::Checksums(e) => write!(f, "{SUMS_ASSET} is unusable: {e}"),
             Self::ChecksumMismatch => {
@@ -57,6 +74,11 @@ impl fmt::Display for InstallError {
             Self::UnsafeEntry(e) => write!(f, "the package has an unsafe entry ({e}); nothing was installed"),
             Self::TooLarge => f.write_str("the package is too large"),
             Self::MissingExe(exe) => write!(f, "the package doesn't contain `{exe}`"),
+            Self::BadFolder(why) => write!(f, "can't install there: {why}"),
+            Self::NoWriteAccess(dir) => write!(
+                f,
+                "can't write to {dir}. Choose a folder your account can write to (Program Files needs administrator rights)"
+            ),
             Self::InUse(e) => write!(f, "couldn't replace the installed copy — close the app and try again ({e})"),
             Self::Io(e) => write!(f, "disk error: {e}"),
             Self::Cancelled => f.write_str("cancelled"),
@@ -80,7 +102,8 @@ pub(crate) fn io_err(e: io::Error) -> InstallError {
     InstallError::Io(e.to_string())
 }
 
-/// Installs `version` of `app` from `release`. `progress(stage, 0.0..=1.0)` returns false to cancel.
+/// Installs `version` of `app` from `release` where it is already installed, else in the
+/// launcher's `apps\` folder. `progress(stage, 0.0..=1.0)` returns false to cancel.
 pub fn install(
     client: &Client,
     paths: &Paths,
@@ -89,7 +112,23 @@ pub fn install(
     version: &Version,
     progress: &mut dyn FnMut(Stage, f32) -> bool,
 ) -> Result<(), InstallError> {
-    let asset_name = app.asset_name(version);
+    install_into(client, paths, app, release, version, None, progress)
+}
+
+/// Like `install`, but a first install goes into `<folder>\<id>\` when `folder` is given. An app
+/// that is already installed stays where it is (`folder` is ignored), so its files never split.
+#[allow(clippy::too_many_arguments)]
+pub fn install_into(
+    client: &Client,
+    paths: &Paths,
+    app: &AppEntry,
+    release: &Release,
+    version: &Version,
+    folder: Option<&Path>,
+    progress: &mut dyn FnMut(Stage, f32) -> bool,
+) -> Result<(), InstallError> {
+    let asset_name =
+        app.pick_asset(version, release.assets.iter().map(|a| a.name.as_str())).map_err(InstallError::NoPackage)?;
     let asset = release
         .assets
         .iter()
@@ -104,14 +143,52 @@ pub fn install(
         return Err(InstallError::TooLarge);
     }
     // A corrupt state file must stop us before anything is swapped in.
-    State::load(&paths.state_file()).map_err(io_err)?;
+    let state = State::load(&paths.state_file()).map_err(io_err)?;
+    let location = target_location(paths, &state, &app.id, folder)?;
+    let app_dir = match &location {
+        Some(base) => base.join(&app.id),
+        None => state.app_dir(paths, &app.id),
+    };
+    // Made for this install: undone if it fails, so a cancelled first install leaves nothing behind.
+    let claimed = match location {
+        Some(_) => claim_app_dir(&app_dir)?,
+        None => false,
+    };
+    let mut fetch = || -> Result<(), InstallError> {
+        fetch_and_record(client, paths, app, version, asset, sums_asset, &asset_name, &app_dir, &location, progress)
+    };
+    let result = fetch();
+    if result.is_err() && claimed {
+        let _ = fs::remove_file(app_dir.join(MARKER));
+        let _ = fs::remove_dir(&app_dir);
+    }
+    result?;
 
+    // 4. Old versions: best effort (a running old copy stays until the next install).
+    remove_other_versions(&app_dir, version);
+    Ok(())
+}
+
+/// Steps 1–3 of an install: checksums, download + extract + swap, state.json.
+#[allow(clippy::too_many_arguments)]
+fn fetch_and_record(
+    client: &Client,
+    paths: &Paths,
+    app: &AppEntry,
+    version: &Version,
+    asset: &crate::github::Asset,
+    sums_asset: &crate::github::Asset,
+    asset_name: &str,
+    app_dir: &Path,
+    location: &Option<PathBuf>,
+    progress: &mut dyn FnMut(Stage, f32) -> bool,
+) -> Result<(), InstallError> {
     // 1. Checksums first: no point downloading a package that can't be verified.
     let mut sums_bytes = Vec::new();
     client.download_asset(&app.repo.to_string(), sums_asset, MAX_SUMS_BYTES as u64, &mut sums_bytes, &mut |_| true)?;
     let sums_text = String::from_utf8(sums_bytes).map_err(|_| InstallError::Checksums("not UTF-8".into()))?;
     let sums = Sha256Sums::parse(&sums_text).map_err(|e| InstallError::Checksums(e.to_string()))?;
-    if sums.digest_for(&asset_name).is_none() {
+    if sums.digest_for(asset_name).is_none() {
         return Err(InstallError::Checksums(format!("no line for `{asset_name}`")));
     }
 
@@ -119,7 +196,7 @@ pub fn install(
     let cache = paths.cache_dir();
     fs::create_dir_all(&cache).map_err(io_err)?;
     let part = cache.join(format!("{asset_name}.part"));
-    let result = download_and_extract(client, paths, app, version, asset, &asset_name, &sums, &part, progress);
+    let result = download_and_extract(client, app_dir, app, version, asset, asset_name, &sums, &part, progress);
     let _ = fs::remove_file(&part);
     result?;
 
@@ -127,17 +204,96 @@ pub fn install(
     let state_file = paths.state_file();
     let mut state = State::load(&state_file).map_err(io_err)?;
     state.installed.insert(app.id.clone(), version.clone());
-    state.save(&state_file).map_err(io_err)?;
+    if let Some(base) = location {
+        state.locations.insert(app.id.clone(), base.clone());
+    }
+    state.save(&state_file).map_err(io_err)
+}
 
-    // 4. Old versions: best effort (a running old copy stays until the next install).
-    remove_other_versions(paths, &app.id, version);
-    Ok(())
+/// The picked folder to record for this install, or `None` to use where the app already is (or
+/// the launcher's `apps\`). A folder equal to `apps\` is not recorded.
+fn target_location(
+    paths: &Paths,
+    state: &State,
+    id: &str,
+    folder: Option<&Path>,
+) -> Result<Option<PathBuf>, InstallError> {
+    let Some(folder) = folder else { return Ok(None) };
+    if state.installed.contains_key(id) {
+        return Ok(None);
+    }
+    if !folder.is_absolute() {
+        return Err(InstallError::BadFolder(format!("`{}` is not a full path", folder.display())));
+    }
+    let apps = paths.apps_dir();
+    if same_dir(folder, &apps) {
+        return Ok(None);
+    }
+    // Inside a folder the launcher manages, updating or removing that app would delete this one.
+    let taken = |why: String| Err(InstallError::BadFolder(why));
+    if is_within(folder, &apps) {
+        return taken(format!("{} is inside the launcher's own app folder. Choose another folder", folder.display()));
+    }
+    for other in state.installed.keys().filter(|other| *other != id) {
+        let other_dir = state.app_dir(paths, other);
+        if same_dir(folder, &other_dir) || is_within(folder, &other_dir) {
+            return taken(format!("{} is inside the folder of the installed app `{other}`", folder.display()));
+        }
+    }
+    if folder.ancestors().any(|dir| dir.join(MARKER).is_file()) {
+        return taken(format!("{} is inside a folder App Suite Launcher installed an app in", folder.display()));
+    }
+    Ok(Some(folder.to_path_buf()))
+}
+
+/// A path for comparing: lower case, `/` as `\`, no trailing separator.
+fn norm(p: &Path) -> String {
+    p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
+    norm(a) == norm(b)
+}
+
+/// `child` is strictly inside `parent`.
+pub(crate) fn is_within(child: &Path, parent: &Path) -> bool {
+    norm(child).strip_prefix(&norm(parent)).is_some_and(|rest| rest.starts_with('\\'))
+}
+
+/// Makes `<picked folder>\<id>\` the launcher's: refuses one that exists with other content and no
+/// marker, then creates it and writes the marker. True when the marker is new (this install made it).
+fn claim_app_dir(app_dir: &Path) -> Result<bool, InstallError> {
+    let marker = app_dir.join(MARKER);
+    if marker.is_file() {
+        return Ok(false);
+    }
+    if app_dir.exists() {
+        let empty = fs::read_dir(app_dir).map_err(io_err)?.next().is_none();
+        if !empty {
+            return Err(InstallError::BadFolder(format!(
+                "{} already exists and wasn't made by App Suite Launcher. Choose another folder",
+                app_dir.display()
+            )));
+        }
+    }
+    let write = |e: io::Error| match e.kind() {
+        io::ErrorKind::PermissionDenied => InstallError::NoWriteAccess(app_dir.display().to_string()),
+        _ => io_err(e),
+    };
+    fs::create_dir_all(app_dir).map_err(write)?;
+    fs::write(&marker, b"Installed by App Suite Launcher. Uninstall from the launcher.\r\n").map_err(write)?;
+    Ok(true)
+}
+
+/// True when the launcher may delete or clean `app_dir`: it is in `apps\`, or carries the marker.
+fn owned(paths: &Paths, app_dir: &Path) -> bool {
+    app_dir.starts_with(paths.apps_dir()) || app_dir.join(MARKER).is_file()
 }
 
 #[allow(clippy::too_many_arguments)]
 fn download_and_extract(
     client: &Client,
-    paths: &Paths,
+    app_dir: &Path,
     app: &AppEntry,
     version: &Version,
     asset: &crate::github::Asset,
@@ -162,19 +318,42 @@ fn download_and_extract(
     }
     sums.verify(asset_name, &digest).map_err(|_| InstallError::ChecksumMismatch)?;
 
-    let app_dir = paths.app_dir(&app.id);
     let staging = app_dir.join(format!(".staging-{version}"));
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging).map_err(io_err)?;
-    let extracted = extract(part, &staging, &mut |f| progress(Stage::Extracting, f)).and_then(|()| {
-        let exe = staging.join(&app.exe);
-        if exe.is_file() { Ok(()) } else { Err(InstallError::MissingExe(app.exe.clone())) }
-    });
+    let extracted = extract(part, &staging, &mut |f| progress(Stage::Extracting, f))
+        .and_then(|()| find_exe(&staging, app).map(drop));
     if let Err(e) = extracted {
         let _ = fs::remove_dir_all(&staging);
         return Err(e);
     }
-    swap_into_place(&staging, &paths.version_dir(&app.id, version))
+    swap_into_place(&staging, &app_dir.join(version.to_string()))
+}
+
+/// The program to start in an extracted package: the manifest's `exe` when the package has it,
+/// else the one `.exe` at the package root. (An older release may predate the manifest's `exe`,
+/// so a named exe that is missing falls back to the root one.)
+pub fn find_exe(dir: &Path, app: &AppEntry) -> Result<PathBuf, InstallError> {
+    if let Some(exe) = &app.exe {
+        let named = dir.join(exe);
+        if named.is_file() {
+            return Ok(named);
+        }
+    }
+    let mut found: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(io_err)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")))
+        .collect();
+    match (found.len(), &app.exe) {
+        (1, _) => Ok(found.remove(0)),
+        (_, Some(exe)) => Err(InstallError::MissingExe(exe.clone())),
+        (0, None) => Err(InstallError::NoExe("the package has no .exe at its root".into())),
+        (n, None) => Err(InstallError::NoExe(format!(
+            "the package has {n} .exe files at its root; set `exe` in launcher-entry.json"
+        ))),
+    }
 }
 
 /// Moves `staging` to `target`. An existing `target` (reinstall) is moved aside first and deleted
@@ -205,11 +384,15 @@ fn swap_into_place(staging: &Path, target: &Path) -> Result<(), InstallError> {
     Ok(())
 }
 
-fn remove_other_versions(paths: &Paths, id: &str, keep: &Version) {
+/// Deletes the other version folders (and leftover `.staging-*` / `.old-*`) in `app_dir`. Anything
+/// else there (a user's own folder) is left alone.
+fn remove_other_versions(app_dir: &Path, keep: &Version) {
     let keep = keep.to_string();
-    let Ok(entries) = fs::read_dir(paths.app_dir(id)) else { return };
+    let Ok(entries) = fs::read_dir(app_dir) else { return };
     for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy() != keep && entry.path().is_dir() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ours = Version::parse(&name).is_ok() || name.starts_with(".staging-") || name.starts_with(".old-");
+        if ours && name != keep && entry.path().is_dir() {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
@@ -324,20 +507,33 @@ fn is_reserved_device_name(part: &str) -> bool {
         || ((stem.starts_with("COM") || stem.starts_with("LPT")) && ["¹", "²", "³"].iter().any(|s| stem[3..] == **s))
 }
 
-/// Removes an installed app: its folder and its state entry.
+/// Removes an installed app: its folder and its state entry. A folder in a picked location is
+/// deleted only if it carries the launcher's marker; otherwise only the state entry goes.
 pub fn uninstall(paths: &Paths, id: &str) -> Result<(), InstallError> {
-    let dir = paths.app_dir(id);
-    if dir.exists() {
-        // Rename first: fails cleanly (nothing deleted) if the app is running.
-        let doomed = paths.apps_dir().join(format!(".remove-{id}"));
-        let _ = fs::remove_dir_all(&doomed);
-        fs::rename(&dir, &doomed).map_err(|e| InstallError::InUse(e.to_string()))?;
-        let _ = fs::remove_dir_all(&doomed);
-    }
+    uninstall_keeping(paths, id).map(drop)
+}
+
+/// `uninstall`, returning the folder that was left in place because the launcher didn't make it.
+pub fn uninstall_keeping(paths: &Paths, id: &str) -> Result<Option<PathBuf>, InstallError> {
     let state_file = paths.state_file();
     let mut state = State::load(&state_file).map_err(io_err)?;
-    if state.installed.remove(id).is_some() {
+    let dir = state.app_dir(paths, id);
+    let mut kept = None;
+    if dir.exists() && owned(paths, &dir) {
+        // Rename first: fails cleanly (nothing deleted) if the app is running. A fresh name, so a
+        // folder of the user's that happens to be called `.remove-<id>` is never touched.
+        let doomed = (0..1000)
+            .map(|n| dir.with_file_name(if n == 0 { format!(".remove-{id}") } else { format!(".remove-{id}-{n}") }))
+            .find(|p| !p.exists())
+            .ok_or_else(|| InstallError::Io(format!("no free name next to {}", dir.display())))?;
+        fs::rename(&dir, &doomed).map_err(|e| InstallError::InUse(e.to_string()))?;
+        let _ = fs::remove_dir_all(&doomed);
+    } else if dir.exists() {
+        kept = Some(dir);
+    }
+    let removed = state.installed.remove(id).is_some();
+    if state.locations.remove(id).is_some() || removed {
         state.save(&state_file).map_err(io_err)?;
     }
-    Ok(())
+    Ok(kept)
 }

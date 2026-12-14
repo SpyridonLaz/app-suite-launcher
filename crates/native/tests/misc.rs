@@ -224,7 +224,7 @@ fn summarize_installable_needs_both_package_and_sums() {
         got,
         [
             ("1.4.0".into(), false),
-            ("1.3.0".into(), false),
+            ("1.3.0".into(), true), // schema 2: any *-win-x64.zip is the package
             ("1.2.0".into(), false),
             ("1.1.0".into(), false),
             ("1.0.0".into(), true)
@@ -233,8 +233,9 @@ fn summarize_installable_needs_both_package_and_sums() {
 }
 
 #[test]
-fn summarize_package_name_must_match_the_tag_version_exactly() {
-    let app = app("demo", "demo.exe");
+fn summarize_pattern_name_must_match_the_tag_version_exactly() {
+    let mut app = app("demo", "demo.exe");
+    app.asset_pattern = Some("{id}-{version}-win-x64.zip".into());
     let releases = vec![
         rel("v1.0.0", &["demo-1.0.1-win-x64.zip", SUMS]),
         rel("v1.0.0+build5", &["demo-1.0.0+build5-win-x64.zip", SUMS]),
@@ -286,8 +287,8 @@ fn summarize_empty_input_is_empty() {
 
 #[test]
 fn summarize_uses_the_apps_asset_pattern() {
-    let json = r##"{"schema":1,"apps":[{"id":"demo","name":"D","repo":"o/d","publisher":"P","color":"#112233","exe":"d.exe","asset_pattern":"{id}_{version}.zip"}]}"##;
-    let app = suite_core::Catalog::parse_unverified(json.as_bytes()).unwrap().apps.remove(0);
+    let mut app = app("demo", "d.exe");
+    app.asset_pattern = Some("{id}_{version}.zip".into());
     let got = summarize(&app, &[rel("v1.0.0", &["demo_1.0.0.zip", SUMS])]);
     assert!(got[0].installable);
 }

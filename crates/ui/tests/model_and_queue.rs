@@ -1,5 +1,4 @@
 use semver::Version;
-use suite_core::Catalog;
 use suite_native::{ReleaseInfo, RepoProblem};
 use suite_ui::model::{Job, Row, Status, updatable_count};
 use suite_ui::queue::{Cancelled, InstallQueue};
@@ -15,14 +14,20 @@ fn rel(version: &str, installable: bool, prerelease: bool, published: &str) -> R
         notes: format!("notes {version}"),
         prerelease,
         installable,
+        asset: installable.then(|| format!("demo-{version}-win-x64.zip")),
+        size: if installable { 2048 } else { 0 },
+        issue: (!installable).then(|| "no Windows package (*-win-x64.zip) in this release".to_owned()),
     }
 }
 
 fn bare(id: &str, installed: Option<&str>) -> Row {
-    let json = format!(
-        r##"{{"schema":1,"apps":[{{"id":"{id}","name":"Notepad AI","tagline":"Smart Notes","repo":"o/n","publisher":"Acme Labs","color":"#112233","exe":"a.exe"}}]}}"##
-    );
-    let app = Catalog::parse_unverified(json.as_bytes()).unwrap().apps.remove(0);
+    let repo = suite_core::Repo { owner: "o".into(), name: "n".into() };
+    let mut app = suite_core::AppEntry::from_repo(repo, suite_core::Rgb([0x11, 0x22, 0x33])).unwrap();
+    app.id = id.to_owned();
+    app.name = "Notepad AI".to_owned();
+    app.tagline = "Smart Notes".to_owned();
+    app.publisher = "Acme Labs".to_owned();
+    app.exe = Some("a.exe".to_owned());
     Row::new(app, installed.map(v))
 }
 
@@ -135,6 +140,7 @@ fn set_releases_picks_newest_installable_stable() {
     ]));
     assert!(!r.checking);
     assert_eq!(r.latest, Some(v("2.0.0")));
+    // "released" is the date of the release on offer (newest installable stable).
     assert_eq!(r.released, "Dec 1, 2026");
     assert_eq!(r.releases.len(), 4);
     assert_eq!(r.status(), Status::NotInstalled);
@@ -153,11 +159,17 @@ fn set_releases_picks_newest_even_if_given_unsorted() {
 }
 
 #[test]
-fn set_releases_only_prerelease_or_uninstallable_means_no_latest() {
+fn set_releases_prerelease_is_a_preview_and_an_uninstallable_stable_is_not_latest() {
+    // Schema 2: with no installable stable release, the installable pre-release is offered (as a preview).
     let mut r = bare("a", None);
     r.set_releases(Ok(vec![rel("1.0.0-rc.1", true, true, ""), rel("1.0.0", false, false, "")]));
-    assert_eq!(r.latest, None);
-    assert_eq!(r.status(), Status::Unavailable);
+    assert_eq!(r.latest, Some(v("1.0.0-rc.1")));
+    assert!(r.preview);
+    assert_eq!(r.status(), Status::NotInstalled);
+    let mut u = bare("a", None);
+    u.set_releases(Ok(vec![rel("1.0.0-rc.1", false, true, ""), rel("1.0.0", false, false, "")]));
+    assert_eq!(u.latest, None);
+    assert_eq!(u.status(), Status::Unavailable);
 }
 
 #[test]
@@ -395,4 +407,202 @@ fn updatable_count_ignores_apps_with_jobs_after_queueing() {
     assert_eq!(updatable_count(&rows), 1);
     q.push(&mut rows, "b", v("2.0.0"));
     assert_eq!(updatable_count(&rows), 0);
+}
+
+// ---- Row::set_releases (schema 2: preview, released, note) ----
+
+fn dated(version: &str, installable: bool, prerelease: bool, published: &str) -> ReleaseInfo {
+    rel(version, installable, prerelease, published)
+}
+
+#[test]
+fn set_releases_latest_is_the_newest_installable_stable() {
+    let mut r = bare("a", None);
+    r.set_releases(Ok(vec![
+        dated("2.0.0-beta.1", true, true, "Dec 3, 2026"),
+        dated("1.1.0", true, false, "Dec 2, 2026"),
+        dated("1.0.0", true, false, "Dec 1, 2026"),
+    ]));
+    assert_eq!(r.latest, Some(v("1.1.0")));
+    assert!(!r.preview);
+    assert_eq!(r.note, None);
+    assert!(!r.checking);
+}
+
+#[test]
+fn set_releases_latest_skips_a_newer_stable_that_cannot_be_installed() {
+    let mut r = bare("a", None);
+    r.set_releases(Ok(vec![dated("1.2.0", false, false, "Dec 3, 2026"), dated("1.1.0", true, false, "Dec 2, 2026")]));
+    assert_eq!(r.latest, Some(v("1.1.0")));
+    assert_eq!(r.note, None);
+}
+
+#[test]
+fn set_releases_only_prereleases_makes_latest_a_preview() {
+    let mut r = bare("a", None);
+    r.set_releases(Ok(vec![
+        dated("1.0.0-alpha.1", true, true, "Dec 1, 2026"),
+        dated("1.0.0-beta.1", true, true, "Dec 2, 2026"),
+    ]));
+    assert_eq!(r.latest, Some(v("1.0.0-beta.1")));
+    assert!(r.preview);
+    assert_eq!(r.note, None);
+}
+
+#[test]
+fn set_releases_a_stable_release_clears_the_preview_flag() {
+    let mut r = bare("a", None);
+    r.set_releases(Ok(vec![dated("1.0.0-beta.1", true, true, "Dec 1, 2026")]));
+    assert!(r.preview);
+    r.set_releases(Ok(vec![
+        dated("1.0.0-beta.1", true, true, "Dec 1, 2026"),
+        dated("1.0.0", true, false, "Dec 2, 2026"),
+    ]));
+    assert_eq!(r.latest, Some(v("1.0.0")));
+    assert!(!r.preview);
+}
+
+#[test]
+fn set_releases_none_installable_gives_a_note_with_the_headline_issue() {
+    let mut r = bare("a", None);
+    r.set_releases(Ok(vec![dated("0.2.0", false, false, "Dec 2, 2026"), dated("0.1.0", false, false, "Dec 1, 2026")]));
+    assert_eq!(r.latest, None);
+    assert!(!r.preview);
+    assert_eq!(r.note.as_deref(), Some("v0.2.0: no Windows package (*-win-x64.zip) in this release"));
+    assert_eq!(r.status(), Status::Unavailable);
+}
+
+#[test]
+fn set_releases_note_without_an_issue_text_has_a_fallback() {
+    let mut r = bare("a", None);
+    let mut info = dated("0.2.0", false, false, "Dec 2, 2026");
+    info.issue = None;
+    r.set_releases(Ok(vec![info]));
+    assert_eq!(r.note.as_deref(), Some("v0.2.0: can't be installed"));
+}
+
+#[test]
+fn set_releases_note_names_the_headline_stable_over_a_newer_prerelease() {
+    let mut r = bare("a", None);
+    r.set_releases(Ok(vec![
+        dated("2.0.0-rc.1", false, true, "Dec 3, 2026"),
+        dated("1.0.0", false, false, "Dec 1, 2026"),
+    ]));
+    assert!(r.note.as_deref().unwrap().starts_with("v1.0.0: "));
+}
+
+#[test]
+fn set_releases_empty_list_says_no_releases_yet() {
+    let mut r = bare("a", None);
+    r.set_releases(Ok(vec![]));
+    assert_eq!(r.latest, None);
+    assert_eq!(r.note.as_deref(), Some("No releases yet"));
+    assert_eq!(r.released, "—");
+    assert!(r.releases.is_empty());
+}
+
+#[test]
+fn set_releases_released_is_the_date_of_the_release_on_offer_not_a_newer_uninstallable_one() {
+    let mut r = bare("a", None);
+    r.set_releases(Ok(vec![dated("1.1.0", false, false, "Dec 9, 2026"), dated("1.0.0", true, false, "Dec 1, 2026")]));
+    assert_eq!(r.latest, Some(v("1.0.0")));
+    assert_eq!(r.released, "Dec 1, 2026");
+}
+
+#[test]
+fn set_releases_released_mixed_uninstallable_stable_and_installable_beta_uses_the_beta_date() {
+    let mut r = bare("a", None);
+    r.set_releases(Ok(vec![
+        dated("1.0.0", false, false, "Dec 1, 2026"),
+        dated("1.1.0-beta.1", true, true, "Dec 5, 2026"),
+    ]));
+    assert_eq!(r.latest, Some(v("1.1.0-beta.1")));
+    assert!(r.preview);
+    assert_eq!(r.released, "Dec 5, 2026");
+}
+
+#[test]
+fn set_releases_released_with_nothing_installable_is_the_newest_stable_release_date() {
+    let mut r = bare("a", None);
+    r.set_releases(Ok(vec![
+        dated("2.0.0-beta.1", false, true, "Dec 9, 2026"),
+        dated("1.1.0", false, false, "Dec 5, 2026"),
+        dated("1.0.0", false, false, "Dec 1, 2026"),
+    ]));
+    assert_eq!(r.latest, None);
+    assert_eq!(r.released, "Dec 5, 2026");
+}
+
+#[test]
+fn set_releases_released_with_only_uninstallable_prereleases_is_the_newest_ones_date() {
+    let mut r = bare("a", None);
+    r.set_releases(Ok(vec![
+        dated("1.0.0-beta.1", false, true, "Dec 1, 2026"),
+        dated("1.0.0-beta.2", false, true, "Dec 2, 2026"),
+    ]));
+    assert_eq!(r.latest, None);
+    assert_eq!(r.released, "Dec 2, 2026");
+}
+
+#[test]
+fn set_releases_released_ignores_a_newer_prerelease_while_a_stable_exists() {
+    let mut r = bare("a", None);
+    r.set_releases(Ok(vec![
+        dated("2.0.0-beta.1", true, true, "Dec 9, 2026"),
+        dated("1.0.0", true, false, "Dec 1, 2026"),
+    ]));
+    assert_eq!(r.released, "Dec 1, 2026");
+}
+
+#[test]
+fn set_releases_released_is_a_dash_when_the_date_is_unknown() {
+    let mut r = bare("a", None);
+    r.set_releases(Ok(vec![dated("1.0.0", true, false, "")]));
+    assert_eq!(r.released, "—");
+}
+
+#[test]
+fn set_releases_keeps_the_full_list_and_clears_an_earlier_problem() {
+    let mut r = bare("a", None);
+    r.set_releases(Err(RepoProblem::RateLimited));
+    assert!(r.problem.is_some());
+    r.set_releases(Ok(vec![dated("1.0.0", true, false, "Dec 1, 2026"), dated("0.9.0", false, false, "Nov 1, 2026")]));
+    assert!(r.problem.is_none());
+    assert_eq!(r.releases.len(), 2);
+}
+
+#[test]
+fn set_releases_no_access_clears_what_was_known() {
+    let mut r = row("a", Some("1.0.0"), Some("1.1.0"));
+    r.set_releases(Err(RepoProblem::NoAccess));
+    assert_eq!(r.latest, None);
+    assert!(!r.preview);
+    assert_eq!(r.released, "—");
+    assert_eq!(r.note, None);
+    assert!(r.releases.is_empty());
+    assert_eq!(r.problem, Some(RepoProblem::NoAccess));
+    assert!(!r.checking);
+}
+
+#[test]
+fn set_releases_other_errors_keep_what_was_known() {
+    for problem in [RepoProblem::RateLimited, RepoProblem::Error("boom".into())] {
+        let mut r = row("a", Some("1.0.0"), Some("1.1.0"));
+        r.set_releases(Err(problem.clone()));
+        assert_eq!(r.latest, Some(v("1.1.0")));
+        assert_eq!(r.releases.len(), 1);
+        assert_eq!(r.released, "Dec 12, 2026");
+        assert_eq!(r.problem, Some(problem));
+        assert!(!r.checking);
+    }
+}
+
+#[test]
+fn new_row_has_no_icon_and_is_checking() {
+    let r = bare("a", None);
+    assert!(r.icon.is_none());
+    assert!(r.checking);
+    assert_eq!(r.released, "—");
+    assert_eq!(r.note, None);
+    assert!(!r.preview);
 }

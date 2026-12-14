@@ -1,19 +1,17 @@
-//! The app catalog: `catalog/apps.json` in the launcher repo, plus `apps.json.sig`.
+//! The app catalog: `catalog/apps.json` in the launcher repo, plus its signature.
 //!
 //! Trust order: size limit → Ed25519 signature over the exact bytes → JSON parse → per-row
 //! validation. A row that fails validation is skipped (and reported), so one bad entry can't
 //! take the whole library down; a document with no valid rows is rejected.
 //!
-//! Format (schema 1):
+//! Format (schema 2): only which repos are in the suite, and each app's colour.
 //! ```json
-//! { "schema": 1,
-//!   "apps": [ { "id": "notepad-ai", "name": "Notepad AI", "tagline": "Notes with an assistant",
-//!               "repo": "owner/notepad-ai", "publisher": "Me", "color": "#4F8CFF",
-//!               "exe": "NotepadAI.exe", "asset_pattern": "{id}-{version}-win-x64.zip",
-//!               "icon": "icons/notepad-ai.png" } ] }
+//! { "schema": 2,
+//!   "apps": [ { "repo": "owner/notepad-ai", "color": "#4F8CFF" } ] }
 //! ```
-//! `tagline`, `asset_pattern`, `icon` and `website` are optional. Unknown fields are ignored so newer
-//! catalogs still load in older launchers.
+//! Everything else (name, tagline, description, features, exe, icon, website) comes from the app's
+//! own repo: its `launcher-entry.json` (see [`Manifest`]), its releases and its owner. Unknown
+//! fields are ignored so newer catalogs still load in older launchers.
 
 use std::fmt;
 
@@ -30,9 +28,16 @@ pub const MAX_APPS: usize = 64;
 /// Longest signature text accepted (base64 of 64 bytes is 88 chars, plus whitespace).
 pub const MAX_SIGNATURE_CHARS: usize = 128;
 /// The only schema this launcher understands.
-pub const SCHEMA_VERSION: u32 = 1;
-/// Release asset name used when an entry gives none.
-pub const DEFAULT_ASSET_PATTERN: &str = "{id}-{version}-win-x64.zip";
+pub const SCHEMA_VERSION: u32 = 2;
+/// Name ending that marks a release asset as the app's Windows package, when the manifest gives no
+/// `asset_pattern`.
+pub const WINDOWS_PACKAGE_SUFFIX: &str = "-win-x64.zip";
+/// The manifest file an app keeps at the root of its repo.
+pub const MANIFEST_PATH: &str = "launcher-entry.json";
+/// Largest `launcher-entry.json` accepted.
+pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+/// Most features a manifest may list.
+pub const MAX_FEATURES: usize = 12;
 
 /// An sRGB colour from the catalog (`#RRGGBB`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,31 +56,293 @@ impl fmt::Display for Repo {
     }
 }
 
-/// One validated app from the catalog.
+/// One numbered feature in the app's details ("01  Sketches and constraints — Lines, arcs…").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Feature {
+    pub title: String,
+    pub text: String,
+}
+
+/// One app: the catalog row (repo, colour) plus what its repo says about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppEntry {
-    /// Machine name: lowercase letters, digits and inner hyphens. Also the install folder name.
+    /// Machine name derived from the repo name: lowercase letters, digits and inner hyphens.
+    /// Also the install folder name.
     pub id: String,
+    /// Display name: the manifest's `name`, else the repo name.
     pub name: String,
+    /// One line: the manifest's `tagline`, else the repo's GitHub description.
     pub tagline: String,
+    /// A paragraph or two for the details view; may be empty.
+    pub description: String,
     pub repo: Repo,
+    /// The repo owner.
     pub publisher: String,
     pub color: Rgb,
-    /// Release asset name with `{id}` and `{version}` placeholders; always ends in `.zip`.
-    pub asset_pattern: String,
-    /// Path of the exe inside the package, `/`-separated, relative, no `..`.
-    pub exe: String,
-    /// Icon path inside the launcher repo, `/`-separated, relative, `.png`.
+    /// Release asset name with `{id}` and `{version}` placeholders, from the manifest. `None`:
+    /// the release's single `*-win-x64.zip` is the package.
+    pub asset_pattern: Option<String>,
+    /// Path of the exe inside the package, `/`-separated, relative, no `..`. `None`: the single
+    /// `.exe` at the package root.
+    pub exe: Option<String>,
+    /// Icon path inside the app's repo, `/`-separated, relative, `.png`.
     pub icon: Option<String>,
-    /// The app's web page (`https://` only), for the ⋯ menu's "Website".
+    /// The app's web page (`https://` only): the manifest's `website`, else the repo homepage.
     pub website: Option<String>,
+    pub features: Vec<Feature>,
+    /// Platforms the app runs on, as the manifest lists them (shown, not checked).
+    pub platforms: Vec<String>,
+}
+
+/// Why a release has no package the launcher can pick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssetIssue {
+    /// The manifest's `asset_pattern` names a file the release doesn't have.
+    Missing(String),
+    /// No `*-win-x64.zip` in the release.
+    NoWindowsPackage,
+    /// More than one `*-win-x64.zip`, and no `asset_pattern` to choose.
+    Ambiguous(Vec<String>),
+}
+
+impl fmt::Display for AssetIssue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing(name) => write!(f, "no `{name}` in this release"),
+            Self::NoWindowsPackage => write!(f, "no Windows package (*{WINDOWS_PACKAGE_SUFFIX}) in this release"),
+            Self::Ambiguous(names) => {
+                write!(f, "several Windows packages ({}); set `asset_pattern` in {MANIFEST_PATH}", names.join(", "))
+            }
+        }
+    }
 }
 
 impl AppEntry {
-    /// The release asset this app ships for `version`, e.g. `notepad-ai-1.2.0-win-x64.zip`.
-    pub fn asset_name(&self, version: &Version) -> String {
-        self.asset_pattern.replace("{id}", &self.id).replace("{version}", &version.to_string())
+    /// The entry for a catalog row before anything is known from the repo: name = repo name,
+    /// publisher = owner, no tagline, exe and package found by convention.
+    pub fn from_repo(repo: Repo, color: Rgb) -> Result<Self, String> {
+        let id = id_from_repo_name(&repo.name)?;
+        Ok(Self {
+            id,
+            name: repo.name.clone(),
+            tagline: String::new(),
+            description: String::new(),
+            publisher: repo.owner.clone(),
+            repo,
+            color,
+            asset_pattern: None,
+            exe: None,
+            icon: None,
+            website: None,
+            features: Vec::new(),
+            platforms: Vec::new(),
+        })
     }
+
+    /// Takes every field the manifest sets. Id, repo, publisher and colour never come from it.
+    #[must_use]
+    pub fn with_manifest(mut self, manifest: &Manifest) -> Self {
+        let pick = |field: &Option<String>, current: &mut String| {
+            if let Some(value) = field {
+                current.clone_from(value);
+            }
+        };
+        pick(&manifest.name, &mut self.name);
+        pick(&manifest.tagline, &mut self.tagline);
+        pick(&manifest.description, &mut self.description);
+        if manifest.asset_pattern.is_some() {
+            self.asset_pattern.clone_from(&manifest.asset_pattern);
+        }
+        if manifest.exe.is_some() {
+            self.exe.clone_from(&manifest.exe);
+        }
+        if manifest.icon.is_some() {
+            self.icon.clone_from(&manifest.icon);
+        }
+        if manifest.website.is_some() {
+            self.website.clone_from(&manifest.website);
+        }
+        if !manifest.features.is_empty() {
+            self.features.clone_from(&manifest.features);
+        }
+        if !manifest.platforms.is_empty() {
+            self.platforms.clone_from(&manifest.platforms);
+        }
+        self
+    }
+
+    /// Fills an empty tagline from the repo's GitHub description and a missing website from its
+    /// homepage. Values that don't pass the usual checks are ignored.
+    #[must_use]
+    pub fn with_repo_about(mut self, description: Option<&str>, homepage: Option<&str>) -> Self {
+        if self.tagline.is_empty()
+            && let Some(Ok(tagline)) = description.map(|d| check_text("tagline", &clip_chars(d, 120), 120, false))
+        {
+            self.tagline = tagline;
+        }
+        if self.website.is_none() {
+            self.website = homepage.filter(|h| !h.trim().is_empty()).and_then(|h| check_website(h.trim()).ok());
+        }
+        self
+    }
+
+    /// The release asset that is this app's package for `version`, among `names`.
+    pub fn pick_asset<'a>(
+        &self,
+        version: &Version,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<String, AssetIssue> {
+        if let Some(pattern) = &self.asset_pattern {
+            let wanted = pattern.replace("{id}", &self.id).replace("{version}", &version.to_string());
+            return if names.into_iter().any(|n| n == wanted) { Ok(wanted) } else { Err(AssetIssue::Missing(wanted)) };
+        }
+        let mut found: Vec<String> = names
+            .into_iter()
+            .filter(|n| n.to_ascii_lowercase().ends_with(WINDOWS_PACKAGE_SUFFIX))
+            .map(str::to_owned)
+            .collect();
+        match found.len() {
+            0 => Err(AssetIssue::NoWindowsPackage),
+            1 => Ok(found.remove(0)),
+            _ => Err(AssetIssue::Ambiguous(found)),
+        }
+    }
+}
+
+/// `launcher-entry.json` at the root of an app's repo, read at the release tag. Every field is
+/// optional; a field that fails its check is left out (and listed in `warnings`) instead of
+/// rejecting the whole file. `id`, `repo`, `publisher` and `color` are ignored: those come from
+/// the catalog and the repo.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Manifest {
+    pub name: Option<String>,
+    pub tagline: Option<String>,
+    pub description: Option<String>,
+    pub website: Option<String>,
+    pub icon: Option<String>,
+    pub exe: Option<String>,
+    pub asset_pattern: Option<String>,
+    pub features: Vec<Feature>,
+    pub platforms: Vec<String>,
+    /// Fields that were present but left out, and why.
+    pub warnings: Vec<String>,
+}
+
+impl Manifest {
+    /// Fails only when the bytes aren't a JSON object (or are too large).
+    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() > MAX_MANIFEST_BYTES {
+            return Err(format!("{MANIFEST_PATH} is {} bytes; the limit is {MAX_MANIFEST_BYTES}", bytes.len()));
+        }
+        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+        let value: serde_json::Value =
+            serde_json::from_slice(bytes).map_err(|e| format!("{MANIFEST_PATH} is not valid JSON: {e}"))?;
+        let object = value.as_object().ok_or_else(|| format!("{MANIFEST_PATH} is not a JSON object"))?;
+        let mut m = Self::default();
+        let text = |key: &str, check: &dyn Fn(&str) -> Result<String, String>, warnings: &mut Vec<String>| match object
+            .get(key)
+        {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(s)) if s.trim().is_empty() => None,
+            Some(serde_json::Value::String(s)) => match check(s) {
+                Ok(v) if v.is_empty() => None,
+                Ok(v) => Some(v),
+                Err(e) => {
+                    warnings.push(e);
+                    None
+                }
+            },
+            Some(_) => {
+                warnings.push(format!("`{key}` is not a string"));
+                None
+            }
+        };
+        let mut warnings = Vec::new();
+        m.name = text("name", &|s| check_text("name", s, 60, false), &mut warnings);
+        m.tagline = text("tagline", &|s| check_text("tagline", s, 120, false), &mut warnings);
+        m.description = text("description", &|s| check_paragraphs("description", s, 2000), &mut warnings);
+        m.website = text("website", &check_website, &mut warnings);
+        m.icon = text("icon", &|s| check_relative_path("icon", s, ".png"), &mut warnings);
+        m.exe = text("exe", &|s| check_relative_path("exe", s, ".exe"), &mut warnings);
+        m.asset_pattern = text("asset_pattern", &check_asset_pattern, &mut warnings);
+        m.features = parse_features(object.get("features"), &mut warnings);
+        m.platforms = parse_platforms(object.get("platforms"), &mut warnings);
+        m.warnings = warnings;
+        Ok(m)
+    }
+}
+
+fn parse_features(value: Option<&serde_json::Value>, warnings: &mut Vec<String>) -> Vec<Feature> {
+    let Some(value) = value.filter(|v| !v.is_null()) else { return Vec::new() };
+    let Some(items) = value.as_array() else {
+        warnings.push("`features` is not a list".into());
+        return Vec::new();
+    };
+    if items.len() > MAX_FEATURES {
+        warnings.push(format!("`features` lists {} items; only the first {MAX_FEATURES} are shown", items.len()));
+    }
+    let mut features = Vec::new();
+    for (i, item) in items.iter().take(MAX_FEATURES).enumerate() {
+        let field = |key: &str| item.get(key).and_then(serde_json::Value::as_str).unwrap_or("");
+        let parsed = check_text("features.title", field("title"), 60, true).and_then(|title| {
+            check_paragraphs("features.text", field("text"), 400).map(|text| Feature { title, text })
+        });
+        match parsed {
+            Ok(feature) => features.push(feature),
+            Err(e) => warnings.push(format!("feature {}: {e}", i + 1)),
+        }
+    }
+    features
+}
+
+fn parse_platforms(value: Option<&serde_json::Value>, warnings: &mut Vec<String>) -> Vec<String> {
+    let Some(value) = value.filter(|v| !v.is_null()) else { return Vec::new() };
+    let Some(items) = value.as_array() else {
+        warnings.push("`platforms` is not a list".into());
+        return Vec::new();
+    };
+    items
+        .iter()
+        .take(8)
+        .filter_map(|p| match p.as_str().map(|s| check_text("platforms", s, 24, true)) {
+            Some(Ok(p)) => Some(p),
+            _ => {
+                warnings.push("`platforms` has an entry that isn't a short text".into());
+                None
+            }
+        })
+        .collect()
+}
+
+/// The install id for a repo name: lowercased, runs of anything but letters and digits become one
+/// hyphen, cut to 40 characters (`My_App.rs` → `my-app-rs`).
+pub fn id_from_repo_name(name: &str) -> Result<String, String> {
+    let mut id = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            id.push(c.to_ascii_lowercase());
+        } else if !id.is_empty() && !id.ends_with('-') {
+            id.push('-');
+        }
+    }
+    id.truncate(40);
+    let id = id.trim_end_matches('-').to_owned();
+    if is_reserved_device_name(&id) {
+        return Err(format!("repo name `{name}` gives `{id}`, a name Windows reserves for devices"));
+    }
+    check_id(&id).map(|()| id).map_err(|_| format!("repo name `{name}` gives no usable id"))
+}
+
+/// The first `max` characters of `text`.
+fn clip_chars(text: &str, max: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut clipped: String = text.chars().take(max.saturating_sub(1)).collect();
+    clipped.truncate(clipped.trim_end().len());
+    clipped.push('…');
+    clipped
 }
 
 /// A row that was left out, and why.
@@ -83,7 +350,7 @@ impl AppEntry {
 pub struct RowError {
     /// Position in the `apps` array.
     pub index: usize,
-    /// The row's `id`, when it had a readable one.
+    /// The row's `repo`, when it had a readable one.
     pub id: Option<String>,
     pub reason: String,
 }
@@ -195,20 +462,22 @@ impl Catalog {
         let mut apps: Vec<AppEntry> = Vec::with_capacity(raw.apps.len());
         let mut skipped = Vec::new();
         for (index, value) in raw.apps.into_iter().enumerate() {
-            let id = value.get("id").and_then(|v| v.as_str()).map(str::to_owned);
-            let result = serde_json::from_value::<RawApp>(value)
+            let repo_text = value.get("repo").and_then(|v| v.as_str()).map(str::to_owned);
+            let result = serde_json::from_value::<RawRow>(value)
                 .map_err(|e| e.to_string())
-                .and_then(RawApp::validate)
+                .and_then(RawRow::validate)
                 .and_then(|app| {
-                    if apps.iter().any(|a| a.id == app.id) {
-                        Err(format!("duplicate id `{}`", app.id))
+                    if apps.iter().any(|a| a.repo.to_string().eq_ignore_ascii_case(&app.repo.to_string())) {
+                        Err(format!("`{}` is listed twice", app.repo))
+                    } else if let Some(other) = apps.iter().find(|a| a.id == app.id) {
+                        Err(format!("`{}` and `{}` would both install as `{}`", other.repo, app.repo, app.id))
                     } else {
                         Ok(app)
                     }
                 });
             match result {
                 Ok(app) => apps.push(app),
-                Err(reason) => skipped.push(RowError { index, id, reason }),
+                Err(reason) => skipped.push(RowError { index, id: repo_text, reason }),
             }
         }
         if apps.is_empty() {
@@ -229,34 +498,29 @@ struct RawCatalog {
 }
 
 #[derive(Deserialize)]
-struct RawApp {
-    id: String,
-    name: String,
-    #[serde(default)]
-    tagline: Option<String>, // `null` treated like a missing tagline
+struct RawRow {
     repo: String,
-    publisher: String,
     color: String,
-    exe: String,
-    asset_pattern: Option<String>,
-    icon: Option<String>,
-    website: Option<String>,
 }
 
-impl RawApp {
+impl RawRow {
     fn validate(self) -> Result<AppEntry, String> {
-        check_id(&self.id)?;
-        let name = check_text("name", &self.name, 60, true)?;
-        let tagline = check_text("tagline", self.tagline.as_deref().unwrap_or(""), 120, false)?;
-        let publisher = check_text("publisher", &self.publisher, 60, true)?;
         let repo = parse_repo(&self.repo)?;
         let color = parse_color(&self.color)?;
-        let asset_pattern = check_asset_pattern(self.asset_pattern.as_deref().unwrap_or(DEFAULT_ASSET_PATTERN))?;
-        let exe = check_relative_path("exe", &self.exe, ".exe")?;
-        let icon = self.icon.as_deref().map(|p| check_relative_path("icon", p, ".png")).transpose()?;
-        let website = self.website.as_deref().map(check_website).transpose()?;
-        Ok(AppEntry { id: self.id, name, tagline, repo, publisher, color, asset_pattern, exe, icon, website })
+        AppEntry::from_repo(repo, color)
     }
+}
+
+/// Like `check_text`, but line breaks and tabs are allowed (a description, a feature's text).
+fn check_paragraphs(field: &str, value: &str, max_chars: usize) -> Result<String, String> {
+    let value = value.trim().replace("\r\n", "\n");
+    if value.chars().count() > max_chars {
+        return Err(format!("`{field}` is longer than {max_chars} characters"));
+    }
+    if value.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+        return Err(format!("`{field}` contains control characters"));
+    }
+    Ok(value)
 }
 
 fn check_id(id: &str) -> Result<(), String> {
