@@ -5,7 +5,6 @@ Never re-propose a rejected or superseded idea without new information.
 ## Open (ask the user; recommendation in brackets)
 | Question | Options |
 |---|---|
-| Device-flow app type for private repos | **[GitHub App with device flow, read-only Contents permission, installed on the chosen repos — narrow access]** · OAuth App (`repo` scope = full read/write on all private repos) |
 | Launcher self-update trust (risks V-3) | Today: same as app installs — SHA256SUMS from the same GitHub release (integrity, not authenticity). **[Sign the launcher's SHA256SUMS with the catalog Ed25519 key in CI and verify it before swapping]** · accept GitHub release access as the trust root |
 | Code signing of launcher (and apps) | **[Defer while private; before going public use Azure Trusted Signing or an OV certificate]** · never sign (SmartScreen warnings) |
 | Catalog schema 1 (`docs/app-contract.md` §3) | **[Keep as is; review when the first two real apps are packaged]** |
@@ -42,6 +41,7 @@ Never re-propose a rejected or superseded idea without new information.
 | 2026-12-13 | Sign-in is optional: signed out = public repos only, signed in = also the private repos that account can read | User choice (launcher is public) |
 | 2026-12-13 | Launcher repo is public | User choice; scanned for secrets first, build paths remapped out of the exe |
 | 2026-12-13 | Device-flow client ID comes from build env `APP_SUITE_GITHUB_CLIENT_ID` (repo variable in CI); builds without it can't sign in but work signed out | Client ID is public; no secret in the binary |
+| 2026-12-14 | Sign-in uses a GitHub App (ID 6205571, client ID `Iv23li4OHhjdBVS0NRqg`, owned by SpyridonLaz): device flow, Contents read-only, installed only on chosen repos | Narrow access instead of an OAuth App's full `repo` scope |
 | 2026-12-13 | `catalog/**` is byte-exact in git (`.gitattributes -text`) | The signature covers exact bytes; `core.autocrlf` would break it |
 | 2026-12-13 | Launcher ships a per-user installer (Inno Setup `setup.exe`, no admin) next to the portable zip | User request ("installable like other programs") |
 | 2026-12-13 | Launcher icon: monogram **F** in a square frame, blue middle arm (concept 3 of 10) | User choice |

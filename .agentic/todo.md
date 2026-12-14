@@ -7,8 +7,8 @@
 - [ ] List the other AI-built apps for the catalog
 - [x] Create the launcher's GitHub repo and push (2026-12-13, now public)
 - [ ] Add the catalog private key as repo secret `CATALOG_SIGNING_KEY` (file: `%USERPROFILE%\.app-suite\catalog-signing.key`), then delete the file
-- [ ] Set repo variable `APP_SUITE_GITHUB_CLIENT_ID` once the device-flow app is registered
-- [ ] Register the GitHub App / OAuth App for device flow (enable device flow) — gives the client ID
+- [x] Register the GitHub App for device flow — client ID `Iv23li4OHhjdBVS0NRqg` (2026-12-14)
+- [x] Set repo variable `APP_SUITE_GITHUB_CLIENT_ID` (2026-12-14); first build with sign-in is v0.6.0
 
 - [ ] Run `/launcher-ready <app folder>` on the first app to publish a real release
 
