@@ -20,9 +20,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          # Full history, so the signature commit can be rebased if main moves during the run.
-          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - name: Sign catalog/apps.json
         env:
@@ -37,8 +34,6 @@ jobs:
           TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # A re-run of an old run must not roll the live list back: publish only while main's
           # newest apps.json is the one signed here. (Other commits on main don't matter; a newer
           # list on main has its own run, queued behind this one.)
@@ -59,27 +54,3 @@ jobs:
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit --quiet -m "Catalog from ${GITHUB_SHA::7}"
           git push --force "https://x-access-token:${TOKEN}@github.com/${REPO}.git" catalog:catalog
-      - name: Commit the signature to main (for launchers before 0.4.0)
-        # 0.3.0 and older read the catalog from main. Remove this step once they have updated,
-        # together with catalog/apps.json.sig on main and its test (risks S-19).
-        run: |
-          if git diff --quiet -- catalog/apps.json.sig; then
-            echo "Signature unchanged."
-            exit 0
-          fi
-          git add catalog/apps.json.sig
-          git commit -m "Sign catalog"
-          # main may have moved during the run. Replay the signature on top only while main's
-          # apps.json is still the list it was made for; a newer list has its own run, which signs
-          # that one. Retry a few times before giving up.
-          for attempt in 1 2 3; do
-            git fetch --quiet origin main
-            if ! git diff --quiet FETCH_HEAD -- catalog/apps.json; then
-              echo "main has a newer catalog/apps.json: its own run signs it."
-              exit 0
-            fi
-            if git rebase --quiet FETCH_HEAD && git push origin HEAD:main; then exit 0; fi
-            git rebase --abort 2>/dev/null || true
-            sleep $((attempt * 5))
-          done
-          exit 1

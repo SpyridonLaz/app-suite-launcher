@@ -3,7 +3,7 @@
 ## Target
 ```text
 launcher repo (private now)                       each app repo (private now)
-  catalog/apps.json + apps.json.sig ◀──┐            Releases: <app>-<ver>-win-x64.zip
+  catalog/apps.json → catalog branch◀──┐            Releases: <app>-<ver>-win-x64.zip
   Releases: launcher self-update zip   │                      SHA256SUMS.txt
                                         │  GitHub API, Bearer token (device flow)
                      ┌──────────────────┴──────────────────┐

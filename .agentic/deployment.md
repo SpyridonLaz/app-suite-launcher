@@ -6,9 +6,8 @@ Plan:
    - Installer: no admin; exe in `%LOCALAPPDATA%\Programs\App Suite Launcher\`, Start-menu shortcut, optional desktop shortcut, entry in Installed apps. Data stays in `%LOCALAPPDATA%\AppSuite\`; uninstall asks before deleting it (silent uninstall keeps it). Never change the `AppId` GUID in the `.iss`.
    - Icon: `assets/icon/launcher.ico`, drawn by `python assets/icon/make_icon.py` (no dependencies); embedded in the exe by `apps/launcher/build.rs`, window icon from `icon-64.rgba`.
 2. Catalog change (edit `catalog/apps.json` on main, push; schema 2 = `{repo, color}` rows only) → Actions signs it and force-pushes **one commit** to the orphan `catalog` branch holding `catalog/apps.v2.json` + `.sig` (read by launchers ≥ 0.5.0; 0.4.x keep their cached list until they self-update) (`CATALOG_BRANCH`). Everything else about an app comes from its own repo (`launcher-entry.json`, About, releases; `docs/app-contract.md` §3). **No launcher release is needed** to add or change an app; launchers pick it up on their next refresh. The copy on main is also bundled into the exe as the offline fallback.
-   - Transition: the workflow still commits `apps.json.sig` to main for 0.3.0 launchers, which read main. Remove that step once they've updated.
    - Before releasing 0.4.0, the workflow must have run once (push or run it by hand) so the `catalog` branch exists; otherwise new launchers fall back to their cached or bundled list with a warning.
-   - **Tag a launcher release only after CI's "Sign catalog" commit has landed** on main: the release job runs the tests, and `the_committed_catalog_verifies_against_the_pinned_key` fails on a catalog edit whose signature isn't committed yet.
+   - The signature lives only on the `catalog` branch; main holds the unsigned list (launchers ≤ 0.3.0, which read main, are no longer supported).
 3. The installed launcher finds the new Release and offers "Update and restart".
 
 ## Each app → its own GitHub Releases (convention to adopt in every app repo)

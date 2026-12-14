@@ -4,7 +4,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use common::{Reply, Server, TempDir};
 use ed25519_dalek::{Signer, SigningKey};
-use suite_core::{Catalog, CatalogKey};
+use suite_core::CatalogKey;
 use suite_native::catalog::{self, Source, load, load_cache};
 use suite_native::github::Client;
 
@@ -99,15 +99,6 @@ fn cache_validly_signed_but_not_a_catalog_is_none() {
 }
 
 // ---- pinned key / bundled ----
-
-#[test]
-fn the_committed_catalog_verifies_against_the_pinned_key() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalog");
-    let bytes = std::fs::read(root.join("apps.json")).unwrap();
-    let sig = std::fs::read_to_string(root.join("apps.json.sig")).unwrap();
-    Catalog::parse_signed(&bytes, &sig, &catalog::key())
-        .expect("catalog/apps.json.sig must match the pinned public key");
-}
 
 #[test]
 fn bundled_catalog_has_apps() {
