@@ -39,15 +39,19 @@ pub fn key() -> CatalogKey {
 
 /// Network → cache → bundled. Never fails: the bundled copy is always there.
 pub fn load(client: &Client, repo: &str, branch: &str, cache_dir: &Path) -> Loaded {
-    let key = key();
-    let network = fetch_verified(client, repo, branch, &key);
+    load_with_key(client, repo, branch, cache_dir, &key())
+}
+
+/// `load` with another public key (tests sign with their own).
+pub fn load_with_key(client: &Client, repo: &str, branch: &str, cache_dir: &Path, key: &CatalogKey) -> Loaded {
+    let network = fetch_verified(client, repo, branch, key);
     match network {
         Ok((catalog, bytes, sig)) => {
             // Best effort: a cache that can't be written only costs the offline fallback.
             let _ = save_cache(cache_dir, &bytes, &sig);
             Loaded { catalog, source: Source::Network, warning: None }
         }
-        Err(reason) => match load_cache(cache_dir, &key) {
+        Err(reason) => match load_cache(cache_dir, key) {
             Some(catalog) => Loaded { catalog, source: Source::Cache, warning: Some(reason) },
             None => Loaded { catalog: bundled(), source: Source::Bundled, warning: Some(reason) },
         },
@@ -64,6 +68,17 @@ fn fetch_verified(
     branch: &str,
     key: &CatalogKey,
 ) -> Result<(Catalog, Vec<u8>, String), String> {
+    // The raw host first: it isn't counted against the API rate limit, and the signature makes
+    // the transport irrelevant. Its CDN may briefly pair a new list with an old signature (or the
+    // repo may be private): anything short of a verified pair falls back to the API.
+    // The signature is only asked for once the list arrived, so an unreachable host costs one try.
+    if let Some(Ok(bytes)) = client.public_raw_file(repo, CATALOG_PATH, branch)
+        && let Some(Ok(sig)) = client.public_raw_file(repo, SIGNATURE_PATH, branch)
+        && let Ok(sig) = String::from_utf8(sig)
+        && let Ok(catalog) = Catalog::parse_signed(&bytes, &sig, key)
+    {
+        return Ok((catalog, bytes, sig));
+    }
     let describe = |what: &str, e: FetchError| format!("couldn't download the {what}: {e}");
     let bytes = client.repo_file(repo, CATALOG_PATH, branch).map_err(|e| describe("catalog", e))?;
     let sig = client.repo_file(repo, SIGNATURE_PATH, branch).map_err(|e| describe("catalog signature", e))?;

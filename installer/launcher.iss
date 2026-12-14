@@ -49,7 +49,9 @@ UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 ; Close a running launcher before replacing its exe. Interactive installs offer to open it at the end;
 ; silent ones leave it closed (the launcher's own updates don't use the installer).
-CloseApplications=yes
+; The launcher keeps running in the tray: close it without asking. An app install it was running
+; stops, and is redone from scratch the next time (installs are atomic).
+CloseApplications=force
 RestartApplications=yes
 
 [Tasks]
@@ -73,6 +75,18 @@ Type: files; Name: "{app}\{#AppExe}.new"
 Filename: "{app}\{#AppExe}"; Description: "Open {#AppName}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+// Closing the launcher's window keeps it running in the tray, so it is usually still running when
+// Uninstall starts: stop it, or its exe can't be removed and its data folder is still in use.
+function InitializeUninstall(): Boolean;
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  // Let Windows release the exe and the files it had open.
+  Sleep(500);
+  Result := True;
+end;
+
 // Uninstall: ask whether to also delete the launcher's data and every app it installed.
 // Silent uninstall keeps the data (an update or scripted removal must never wipe apps).
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

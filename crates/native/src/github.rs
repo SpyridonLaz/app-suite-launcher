@@ -8,11 +8,17 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io::{Read, Write};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
 pub const API_BASE: &str = "https://api.github.com";
+/// Raw files of public repos. Not counted against the API rate limit.
+pub const RAW_BASE: &str = "https://raw.githubusercontent.com";
+/// How long to stop calling the API after a rate-limit answer that names no reset time.
+const DEFAULT_LIMIT_WAIT: Duration = Duration::from_secs(60);
+/// The longest stop honoured, whatever GitHub's headers say.
+const MAX_LIMIT_WAIT: Duration = Duration::from_secs(60 * 60);
 const USER_AGENT: &str = concat!("app-suite-launcher/", env!("CARGO_PKG_VERSION"));
 /// Largest JSON or text body read into memory (releases list, catalog, checksums).
 pub const MAX_TEXT_BYTES: u64 = 8 * 1024 * 1024;
@@ -104,10 +110,16 @@ pub fn encode_component(text: &str) -> String {
 pub struct Client {
     api: ureq::Agent,
     storage: ureq::Agent,
+    /// Small raw-file reads with short timeouts: a slow raw host must not hold up a refresh.
+    raw: ureq::Agent,
     api_base: String,
     token: Option<String>,
     /// URL → (ETag, body): a `304 Not Modified` reuses the body and doesn't use up the rate limit.
     etags: Mutex<HashMap<String, (String, Vec<u8>)>>,
+    /// Raw-file host for public repos (`None`: always use the API).
+    raw_base: Option<String>,
+    /// Set by a rate-limit answer: no API call is made before this time.
+    limited_until: Mutex<Option<SystemTime>>,
 }
 
 impl fmt::Debug for Client {
@@ -119,7 +131,15 @@ impl fmt::Debug for Client {
 
 impl Client {
     pub fn new(token: Option<String>) -> Self {
-        Self::with_base(API_BASE, token)
+        Self::with_base(API_BASE, token).with_raw_base(RAW_BASE)
+    }
+
+    /// Fetch public files from `raw_base` (`{raw_base}/{owner}/{repo}/{ref}/{path}`) before
+    /// falling back to the API. Without it (the default for `with_base`), only the API is used.
+    #[must_use]
+    pub fn with_raw_base(mut self, raw_base: &str) -> Self {
+        self.raw_base = Some(raw_base.trim_end_matches('/').to_owned());
+        self
     }
 
     /// A client against another API host (a local fake server in tests).
@@ -137,12 +157,48 @@ impl Client {
             .timeout_read(Duration::from_secs(60))
             .redirects(5)
             .build();
+        let raw = ureq::AgentBuilder::new()
+            .user_agent(USER_AGENT)
+            .timeout_connect(Duration::from_secs(5))
+            .timeout_read(Duration::from_secs(15))
+            .redirects(0)
+            .build();
         Self {
             api,
             storage,
+            raw,
             api_base: api_base.trim_end_matches('/').to_owned(),
             token: token.filter(|t| !t.is_empty()),
             etags: Mutex::new(HashMap::new()),
+            raw_base: None,
+            limited_until: Mutex::new(None),
+        }
+    }
+
+    /// When the API may be called again, while a rate limit is in force.
+    pub fn rate_limited_until(&self) -> Option<SystemTime> {
+        let until = (*self.limited_until.lock().ok()?)?;
+        (until > SystemTime::now()).then_some(until)
+    }
+
+    /// Every API call goes through here: refused without a request while rate limited, and a
+    /// rate-limit answer starts that stop.
+    fn api_call(&self, request: ureq::Request) -> Result<ureq::Response, FetchError> {
+        if self.rate_limited_until().is_some() {
+            return Err(FetchError::RateLimited);
+        }
+        match request.call() {
+            Ok(response) => Ok(response),
+            Err(ureq::Error::Status(code, response)) => {
+                let error = status_error(code, &response);
+                if error == FetchError::RateLimited
+                    && let Ok(mut slot) = self.limited_until.lock()
+                {
+                    *slot = Some(limit_end(&response, SystemTime::now()));
+                }
+                Err(error)
+            }
+            Err(ureq::Error::Transport(t)) => Err(FetchError::Network(t.kind().to_string())),
         }
     }
 
@@ -170,7 +226,7 @@ impl Client {
         if let Some((etag, _)) = &cached {
             request = request.set("If-None-Match", etag);
         }
-        let response = call(request)?;
+        let response = self.api_call(request)?;
         if response.status() == 304 {
             return cached
                 .map(|(_, body)| body)
@@ -203,6 +259,20 @@ impl Client {
         self.get_api_bytes(&format!("/repos/{repo}/contents/{path}?ref={branch}"), "application/vnd.github.raw")
     }
 
+    /// The raw bytes of `path` in public `repo` at `branch`, from the raw-file host (no token, not
+    /// counted against the API rate limit). `None` when this client has no raw host.
+    pub fn public_raw_file(&self, repo: &str, path: &str, branch: &str) -> Option<Result<Vec<u8>, FetchError>> {
+        let base = self.raw_base.as_ref()?;
+        let path = path.split('/').map(encode_component).collect::<Vec<_>>().join("/");
+        let url = format!("{base}/{repo}/{}/{path}", encode_component(branch));
+        // Never sends the token.
+        let result = call(self.raw.get(&url)).and_then(|response| match response.status() {
+            200 => read_limited(response.into_reader(), MAX_TEXT_BYTES),
+            code => Err(FetchError::Http(code)),
+        });
+        Some(result)
+    }
+
     /// The raw bytes of `path` in `repo` at `reference` (a tag or branch; `None`: the default
     /// branch). Path parts and the reference are percent-encoded.
     pub fn repo_file_at(&self, repo: &str, path: &str, reference: Option<&str>) -> Result<Vec<u8>, FetchError> {
@@ -228,7 +298,7 @@ impl Client {
         on_chunk: &mut dyn FnMut(u64) -> bool,
     ) -> Result<u64, FetchError> {
         let path = format!("/repos/{repo}/releases/assets/{}", asset.id);
-        let response = call(self.api_request(&path, "application/octet-stream"))?;
+        let response = self.api_call(self.api_request(&path, "application/octet-stream"))?;
         let response = match response.status() {
             200 => response,
             301 | 302 | 303 | 307 | 308 => {
@@ -287,6 +357,21 @@ fn call(request: ureq::Request) -> Result<ureq::Response, FetchError> {
         Err(ureq::Error::Status(code, response)) => Err(status_error(code, &response)),
         Err(ureq::Error::Transport(t)) => Err(FetchError::Network(t.kind().to_string())),
     }
+}
+
+/// When a rate limit ends: `retry-after` (seconds) or `x-ratelimit-reset` (epoch seconds), else
+/// a minute; never more than an hour ahead, so a wrong clock or header can't stop it for long.
+fn limit_end(response: &ureq::Response, now: SystemTime) -> SystemTime {
+    let header = |name| response.header(name).and_then(|v: &str| v.trim().parse::<u64>().ok());
+    let wait = if let Some(secs) = header("retry-after") {
+        Duration::from_secs(secs)
+    } else if let Some(reset) = header("x-ratelimit-reset") {
+        let now_secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        Duration::from_secs(reset.saturating_sub(now_secs))
+    } else {
+        DEFAULT_LIMIT_WAIT
+    };
+    now + wait.clamp(Duration::from_secs(1), MAX_LIMIT_WAIT)
 }
 
 fn status_error(code: u16, response: &ureq::Response) -> FetchError {

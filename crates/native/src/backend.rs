@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use semver::Version;
 use suite_core::AppEntry;
@@ -430,11 +431,59 @@ fn refresh(inner: &Inner) {
         inner.emit(Event::Releases { id: base.id.clone(), result });
     }
 
-    // A failed launcher check stays silent here; "Check for updates" reports errors.
-    match check_launcher(inner, &client) {
-        Ok(Some(event)) => inner.emit(event),
-        Ok(None) => inner.emit(Event::NoLauncherUpdate),
-        Err(_) => {}
+    // A failed launcher check stays silent here; "Check for updates" reports errors. After a
+    // check that found nothing, automatic ones wait `LAUNCHER_CHECK_EVERY` (the button doesn't).
+    if !launcher_checked_recently(&cache_dir, SystemTime::now()) {
+        match check_launcher(inner, &client) {
+            Ok(Some(event)) => inner.emit(event),
+            Ok(None) => inner.emit(Event::NoLauncherUpdate),
+            Err(_) => {}
+        }
+    }
+
+    if let Some(until) = client.rate_limited_until() {
+        inner.emit(Event::Message(rate_limit_message(until, SystemTime::now(), client.is_signed_in())));
+    }
+}
+
+/// Automatic launcher checks that found no update are spaced this far apart.
+pub const LAUNCHER_CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+const LAUNCHER_CHECK_FILE: &str = "launcher-check";
+
+/// True when a check that found no update ran less than `LAUNCHER_CHECK_EVERY` before `now`.
+/// A missing, unreadable or future stamp means "not recently".
+pub fn launcher_checked_recently(cache_dir: &Path, now: SystemTime) -> bool {
+    let Some(secs) =
+        std::fs::read_to_string(cache_dir.join(LAUNCHER_CHECK_FILE)).ok().and_then(|t| t.trim().parse::<u64>().ok())
+    else {
+        return false;
+    };
+    let checked = UNIX_EPOCH + Duration::from_secs(secs);
+    now.duration_since(checked).is_ok_and(|age| age < LAUNCHER_CHECK_EVERY)
+}
+
+/// Remembers when a check found no update; forgets it when one did (so it's offered every start).
+pub fn record_launcher_check(cache_dir: &Path, found_update: bool, now: SystemTime) {
+    let file = cache_dir.join(LAUNCHER_CHECK_FILE);
+    if found_update {
+        let _ = std::fs::remove_file(file);
+    } else if let Ok(since) = now.duration_since(UNIX_EPOCH) {
+        let _ = std::fs::create_dir_all(cache_dir);
+        let _ = std::fs::write(file, since.as_secs().to_string());
+    }
+}
+
+/// "GitHub's limit for signed-out use is used up; the launcher tries again in about 12 minutes. …"
+pub fn rate_limit_message(until: SystemTime, now: SystemTime, signed_in: bool) -> String {
+    let minutes = until.duration_since(now).map_or(1, |d| d.as_secs().div_ceil(60).max(1));
+    let when = if minutes == 1 { "about a minute".to_owned() } else { format!("about {minutes} minutes") };
+    if signed_in {
+        format!("GitHub's rate limit was hit; the launcher asks again in {when}. Saved details are shown meanwhile.")
+    } else {
+        format!(
+            "GitHub's limit for signed-out use is used up; the launcher asks again in {when}. \
+             Sign in with GitHub (Settings) to raise the limit."
+        )
     }
 }
 
@@ -454,6 +503,7 @@ fn check_launcher(inner: &Inner, client: &Client) -> Result<Option<Event>, Fetch
     let releases = client.releases(LAUNCHER_REPO)?;
     let own = Version::parse(crate::LAUNCHER_VERSION).expect("crate version is SemVer");
     let newest = newest_launcher_release(&releases, &own).map(|(v, r)| (v, r.clone()));
+    record_launcher_check(&inner.paths.cache_dir(), newest.is_some(), SystemTime::now());
     // Never swap the release out from under a running update.
     if !inner.updating_launcher.load(Ordering::SeqCst)
         && let Ok(mut slot) = inner.launcher_release.lock()

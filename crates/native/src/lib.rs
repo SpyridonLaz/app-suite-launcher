@@ -11,6 +11,7 @@ pub mod install;
 pub mod launch;
 pub mod paths;
 pub mod self_update;
+pub mod shell;
 pub mod state;
 
 pub use backend::{Backend, Command, Event, ReleaseInfo, RepoProblem, Stage, newest_launcher_release};

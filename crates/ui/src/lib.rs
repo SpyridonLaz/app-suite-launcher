@@ -10,6 +10,7 @@ mod view;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 
 use semver::Version;
@@ -163,10 +164,26 @@ pub struct LauncherApp {
     pending_icons: Vec<(String, Arc<[u8]>)>,
     /// Folder picked for a queued first install, handed to the backend when the job starts.
     install_folders: HashMap<String, PathBuf>,
+    /// With a tray icon: closing the window hides it, unless this flag says the user chose Quit.
+    close_to_tray: Option<Arc<AtomicBool>>,
+    /// Tray → Quit was chosen once while busy; the next Quit exits anyway.
+    quit_warned: bool,
+}
+
+/// Whether a close request should only hide the window: there is a tray icon to bring it back,
+/// and the user didn't choose Quit (or Restart).
+pub fn hide_instead_of_close(close_to_tray: Option<&AtomicBool>) -> bool {
+    close_to_tray.is_some_and(|quit| !quit.load(Ordering::SeqCst))
 }
 
 impl LauncherApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        Self::with_tray(cc, None)
+    }
+
+    /// With `quit`: a tray icon exists, so closing the window hides it; setting `quit` (tray →
+    /// Quit) makes the next close real.
+    pub fn with_tray(cc: &eframe::CreationContext<'_>, quit: Option<Arc<AtomicBool>>) -> Self {
         theme::apply(&cc.egui_ctx);
         let persisted: Persisted = cc.storage.and_then(|s| eframe::get_value(s, STORAGE_KEY)).unwrap_or_default();
         // Leftovers of an earlier self-update (`.old`, `.new` next to the exe).
@@ -195,6 +212,8 @@ impl LauncherApp {
             last_checked: None,
             pending_icons: Vec::new(),
             install_folders: HashMap::new(),
+            close_to_tray: quit,
+            quit_warned: false,
         }
     }
 
@@ -209,11 +228,41 @@ impl LauncherApp {
             return;
         }
         let Some(UpdateState::Ready(exe)) = self.launcher_update.as_ref().map(|u| &u.state) else { return };
-        match std::process::Command::new(exe).spawn() {
-            Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        // The new launcher waits for this one to exit before claiming the single-instance lock.
+        match std::process::Command::new(exe).arg(suite_native::shell::RESTARTED_FLAG).spawn() {
+            Ok(_) => {
+                if let Some(quit) = &self.close_to_tray {
+                    quit.store(true, Ordering::SeqCst);
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             Err(e) => {
                 self.status_line = format!("Couldn't restart ({e}). The update starts next time you open the launcher.")
             }
+        }
+    }
+
+    /// With a tray: a plain close hides the window. Tray → Quit exits, except that the first Quit
+    /// while an install or a launcher update is running only warns (and shows the window).
+    fn on_close_requested(&mut self, ctx: &egui::Context) {
+        let Some(quit) = self.close_to_tray.clone() else { return };
+        let updating = matches!(self.launcher_update.as_ref().map(|u| &u.state), Some(UpdateState::Working(_)));
+        let busy = self.queue_busy() || updating;
+        if !busy {
+            // The warning is per job: a later Quit during another install warns again.
+            self.quit_warned = false;
+        }
+        if hide_instead_of_close(Some(&quit)) {
+            // Keep running in the tray; installs in progress carry on.
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        } else if busy && !self.quit_warned {
+            quit.store(false, Ordering::SeqCst);
+            self.quit_warned = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            let job = if self.queue_busy() { "An install" } else { "The launcher update" };
+            self.status_line = format!("{job} is still running. Choose Quit again to stop it and exit.");
         }
     }
 
@@ -600,7 +649,12 @@ impl LauncherApp {
 }
 
 impl eframe::App for LauncherApp {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    /// Runs every frame, also while the window is hidden in the tray: backend events (and so the
+    /// install queue) keep moving, and close requests are decided here.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.on_close_requested(ctx);
+        }
         let mut urls = Vec::new();
         while let Ok(event) = self.events.try_recv() {
             if let Some(url) = self.apply(event) {
@@ -608,7 +662,7 @@ impl eframe::App for LauncherApp {
             }
         }
         for (id, bytes) in std::mem::take(&mut self.pending_icons) {
-            let icon = decode_icon(ui.ctx(), &id, &bytes);
+            let icon = decode_icon(ctx, &id, &bytes);
             if let Some(row) = self.rows.iter_mut().find(|r| r.app.id == id) {
                 row.icon = icon;
             }
@@ -616,9 +670,15 @@ impl eframe::App for LauncherApp {
         if let Account::Pending { code, .. } = &self.account
             && !urls.is_empty()
         {
-            ui.ctx().copy_text(code.clone());
+            ctx.copy_text(code.clone());
         }
+        for url in urls {
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+        }
+    }
 
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let mut urls = Vec::new();
         let mut actions = Vec::new();
         view::draw(ui, self, &mut actions);
         for action in actions {

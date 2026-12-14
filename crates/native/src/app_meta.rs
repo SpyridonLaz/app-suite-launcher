@@ -23,6 +23,8 @@ use crate::github::{Client, FetchError, Release, RepoAbout};
 pub const MAX_ICON_BYTES: usize = 1024 * 1024;
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const HEAD_KEY: &str = "_head";
+/// A saved About younger than this is used without asking GitHub (it rarely changes).
+pub const ABOUT_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 /// An app with its repo's details applied.
 #[derive(Debug, Clone)]
@@ -105,14 +107,17 @@ pub fn resolve(client: &Client, cache_dir: &Path, base: &AppEntry, releases: &[R
 
     // 2. The About, only for what the manifest left out.
     if app.tagline.is_empty() || app.website.is_none() {
-        let about = match client.repo_about(&repo) {
-            Ok(about) => {
-                if let Ok(json) = serde_json::to_vec(&about) {
-                    let _ = write_file(&dir.join("about.json"), &json);
+        let about = match fresh_about(&dir) {
+            Some(about) => Some(about),
+            None => match client.repo_about(&repo) {
+                Ok(about) => {
+                    if let Ok(json) = serde_json::to_vec(&about) {
+                        let _ = write_file(&dir.join("about.json"), &json);
+                    }
+                    Some(about)
                 }
-                Some(about)
-            }
-            Err(_) => read_about(&dir),
+                Err(_) => read_about(&dir),
+            },
         };
         app = apply_about(app, about.as_ref());
     }
@@ -178,6 +183,16 @@ fn apply_about(app: AppEntry, about: Option<&RepoAbout>) -> AppEntry {
         Some(about) => app.with_repo_about(about.description.as_deref(), about.homepage.as_deref()),
         None => app,
     }
+}
+
+/// The saved About, if it was saved less than `ABOUT_MAX_AGE` ago (and not in the future).
+fn fresh_about(dir: &Path) -> Option<RepoAbout> {
+    let modified = fs::metadata(dir.join("about.json")).ok()?.modified().ok()?;
+    let age = std::time::SystemTime::now().duration_since(modified).ok()?;
+    if age >= ABOUT_MAX_AGE {
+        return None;
+    }
+    read_about(dir)
 }
 
 fn read_about(dir: &Path) -> Option<RepoAbout> {

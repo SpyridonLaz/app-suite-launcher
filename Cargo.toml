@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "apps/*"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -36,6 +36,8 @@ getrandom = "0.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Native folder picker (Windows: the shell's own dialog).
 rfd = { version = "0.18", default-features = false }
+# Tray icon (close to tray).
+tray-icon = "0.28"
 
 [profile.release]
 lto = "thin"

@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 suite-ui.workspace = true
 eframe.workspace = true
+suite-native.workspace = true
+tray-icon.workspace = true
 
 [lints]
 workspace = true
