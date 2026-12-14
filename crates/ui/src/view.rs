@@ -609,12 +609,13 @@ fn row_actions(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<A
                     }
                 }
                 Status::UpdateAvailable => {
-                    // ArtCraft's split: open the installed version, or update, side by side.
+                    // Open the installed version, or update, side by side.
                     let (open, update) = open_update_labels(row, width);
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.x = 1.0;
                         let half = (width - 1.0) / 2.0;
-                        if solid_button(ui, &open, half).on_hover_text(open_hint(row)).clicked() {
+                        // Only Update is highlighted; Open is the quieter choice.
+                        if outline_button(ui, &open, half).on_hover_text(open_hint(row)).clicked() {
                             actions.push(Action::Open(id.clone()));
                         }
                         if solid_button(ui, "Update", half).on_hover_text(update).clicked() {
