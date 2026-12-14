@@ -159,8 +159,8 @@ pub fn install_into(
     };
     let result = fetch();
     if result.is_err() && claimed {
-        let _ = fs::remove_file(app_dir.join(MARKER));
-        let _ = fs::remove_dir(&app_dir);
+        // Claimed by this install (it was missing or empty), so everything in it is ours.
+        let _ = fs::remove_dir_all(&app_dir);
     }
     result?;
 
@@ -225,25 +225,79 @@ fn target_location(
     if !folder.is_absolute() {
         return Err(InstallError::BadFolder(format!("`{}` is not a full path", folder.display())));
     }
-    let apps = paths.apps_dir();
-    if same_dir(folder, &apps) {
+    // Compared as the real folders, so `..`, `\\?\`, junctions or 8.3 names can't hide a match.
+    let real = resolve(folder);
+    let apps = resolve(&paths.apps_dir());
+    if same_dir(&real, &apps) {
         return Ok(None);
     }
     // Inside a folder the launcher manages, updating or removing that app would delete this one.
     let taken = |why: String| Err(InstallError::BadFolder(why));
-    if is_within(folder, &apps) {
+    if is_within(&real, &apps) {
         return taken(format!("{} is inside the launcher's own app folder. Choose another folder", folder.display()));
     }
+    // The other way round: `<folder>\<id>` must not be (or hold) the launcher's app folder.
+    let target = real.join(id);
+    if same_dir(&target, &apps) || is_within(&apps, &target) {
+        return taken(format!("{} would take over the launcher's own app folder", target.display()));
+    }
     for other in state.installed.keys().filter(|other| *other != id) {
-        let other_dir = state.app_dir(paths, other);
-        if same_dir(folder, &other_dir) || is_within(folder, &other_dir) {
+        let other_dir = resolve(&state.app_dir(paths, other));
+        if same_dir(&real, &other_dir) || is_within(&real, &other_dir) {
             return taken(format!("{} is inside the folder of the installed app `{other}`", folder.display()));
         }
     }
-    if folder.ancestors().any(|dir| dir.join(MARKER).is_file()) {
+    if real.ancestors().any(|dir| dir.join(MARKER).is_file()) {
         return taken(format!("{} is inside a folder App Suite Launcher installed an app in", folder.display()));
     }
     Ok(Some(folder.to_path_buf()))
+}
+
+/// `path` as the folder it really is: `.`/`..` folded, then its deepest existing part resolved by
+/// the file system (junctions, links, 8.3 names, `subst` drives) with the `\\?\` prefix dropped,
+/// and the not-yet-existing rest added back.
+pub(crate) fn resolve(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut folded = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                folded.pop();
+            }
+            other => folded.push(other),
+        }
+    }
+    let mut rest = Vec::new();
+    let mut base = folded.as_path();
+    loop {
+        if let Ok(real) = fs::canonicalize(base) {
+            let mut out = strip_verbatim(&real);
+            for part in rest.iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        match (base.parent(), base.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                base = parent;
+            }
+            _ => return folded,
+        }
+    }
+}
+
+/// `\\?\C:\x` → `C:\x`, `\\?\UNC\server\share` → `\\server\share`.
+fn strip_verbatim(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{unc}"))
+    } else if let Some(local) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(local)
+    } else {
+        path.to_path_buf()
+    }
 }
 
 /// A path for comparing: lower case, `/` as `\`, no trailing separator.

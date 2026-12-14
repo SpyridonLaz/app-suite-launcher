@@ -387,7 +387,7 @@ fn skeptic_scenario_demo_into_apps_other_is_refused_end_to_end() {
     assert_bad_folder(go(&f, "1.0.0", Some(&f.paths.apps_dir().join("other"))));
     go_app(&f, "other", "1.1.0", None).unwrap();
     assert_eq!(names(&f.paths.app_dir("other")), ["1.1.0"]);
-    assert!(state(&f).installed.get("demo").is_none());
+    assert!(!state(&f).installed.contains_key("demo"));
 }
 
 #[test]
@@ -612,4 +612,230 @@ fn update_keeps_user_folder_and_file_in_default_location() {
 fn update_keeps_user_folder_and_file_in_picked_location() {
     let tmp = TempDir::new("s21");
     user_stuff_survives_update(Some(&tmp.join("Picked")));
+}
+
+// ---- R-79: folders are compared as the real folders ----
+
+/// `other` must still be intact and fully manageable after a refused install of `demo`.
+fn other_still_works(f: &Fx, other_dir: &Path) {
+    assert_eq!(names(other_dir).iter().filter(|n| *n == "demo").count(), 0, "demo written into other");
+    assert!(other_dir.join("1.0.0/other.exe").is_file(), "other intact: {:?}", names(other_dir));
+    assert!(!state(f).installed.contains_key("demo"));
+    go_app(f, "other", "1.1.0", None).unwrap();
+    assert!(other_dir.join("1.1.0/other.exe").is_file());
+    assert!(!other_dir.join("1.0.0").exists());
+    uninstall(&f.paths, "other").unwrap();
+    assert!(!other_dir.exists());
+}
+
+fn mklink_junction(link: &Path, target: &Path) -> bool {
+    std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn dotdot(root: &Path, to: &Path) -> PathBuf {
+    // <root>\x\..\<to relative to root>
+    let rel = to.strip_prefix(root).unwrap();
+    root.join("x").join("..").join(rel)
+}
+
+fn verbatim(p: &Path) -> PathBuf {
+    PathBuf::from(format!(r"\\?\{}", p.display()))
+}
+
+#[test]
+fn dotdot_path_to_other_app_in_apps_is_refused() {
+    let f = fx();
+    go_app(&f, "other", "1.0.0", None).unwrap();
+    let target = dotdot(f.paths.root(), &f.paths.app_dir("other"));
+    let before = state(&f);
+    assert_bad_folder(go(&f, "1.0.0", Some(&target)));
+    assert_eq!(state(&f), before);
+    assert!(!f.paths.app_dir("demo").exists());
+    other_still_works(&f, &f.paths.app_dir("other"));
+}
+
+#[test]
+fn dotdot_path_that_leaves_apps_dir_inside_is_refused_even_if_target_missing() {
+    let f = fx();
+    let target = f.paths.apps_dir().join("a").join("..").join("b");
+    assert_bad_folder(go(&f, "1.0.0", Some(&target)));
+    assert!(!f.paths.state_file().exists());
+}
+
+#[test]
+fn verbatim_path_to_other_app_in_apps_is_refused() {
+    let f = fx();
+    go_app(&f, "other", "1.0.0", None).unwrap();
+    let before = state(&f);
+    assert_bad_folder(go(&f, "1.0.0", Some(&verbatim(&f.paths.app_dir("other")))));
+    assert_eq!(state(&f), before);
+    other_still_works(&f, &f.paths.app_dir("other"));
+}
+
+#[test]
+fn verbatim_path_to_apps_dir_is_the_default_location() {
+    let f = fx();
+    go_app(&f, "other", "1.0.0", None).unwrap();
+    go(&f, "1.0.0", Some(&verbatim(&f.paths.apps_dir()))).unwrap();
+    assert!(state(&f).locations.is_empty());
+    assert_eq!(names(&f.paths.app_dir("demo")), ["1.0.0"]);
+}
+
+#[test]
+fn junction_to_other_app_in_apps_is_refused() {
+    let f = fx();
+    go_app(&f, "other", "1.0.0", None).unwrap();
+    std::fs::create_dir_all(f.tmp.join("")).unwrap();
+    let j = f.tmp.join("J");
+    if !mklink_junction(&j, &f.paths.app_dir("other")) {
+        eprintln!("mklink /J unavailable; skipping");
+        return;
+    }
+    let before = state(&f);
+    assert_bad_folder(go(&f, "1.0.0", Some(&j)));
+    assert_bad_folder(go(&f, "1.0.0", Some(&j.join("sub"))));
+    assert_eq!(state(&f), before);
+    other_still_works(&f, &f.paths.app_dir("other"));
+    // remove the junction itself, not its (already gone) target
+    let _ = std::fs::remove_dir(&j);
+}
+
+#[test]
+fn dotdot_path_to_other_app_in_picked_location_is_refused() {
+    let f = fx();
+    let p = picked(&f);
+    go_app(&f, "other", "1.0.0", Some(&p)).unwrap();
+    let before = state(&f);
+    let target = dotdot(&f.tmp.join(""), &p.join("other"));
+    assert_bad_folder(go(&f, "1.0.0", Some(&target)));
+    assert_eq!(state(&f), before);
+    assert_eq!(names(&p), ["other"]);
+    other_still_works(&f, &p.join("other"));
+}
+
+#[test]
+fn verbatim_path_to_other_app_in_picked_location_is_refused() {
+    let f = fx();
+    let p = picked(&f);
+    go_app(&f, "other", "1.0.0", Some(&p)).unwrap();
+    let before = state(&f);
+    assert_bad_folder(go(&f, "1.0.0", Some(&verbatim(&p.join("other")))));
+    assert_eq!(state(&f), before);
+    other_still_works(&f, &p.join("other"));
+}
+
+#[test]
+fn junction_to_other_app_in_picked_location_is_refused() {
+    let f = fx();
+    let p = picked(&f);
+    go_app(&f, "other", "1.0.0", Some(&p)).unwrap();
+    let j = f.tmp.join("J2");
+    if !mklink_junction(&j, &p.join("other")) {
+        eprintln!("mklink /J unavailable; skipping");
+        return;
+    }
+    let before = state(&f);
+    assert_bad_folder(go(&f, "1.0.0", Some(&j)));
+    assert_eq!(state(&f), before);
+    other_still_works(&f, &p.join("other"));
+    let _ = std::fs::remove_dir(&j);
+}
+
+#[test]
+fn dot_containing_path_to_a_fine_folder_is_accepted_and_recorded_as_given() {
+    let f = fx();
+    let p = picked(&f);
+    let given = p.join(".").join("sub").join("..");
+    go(&f, "1.0.0", Some(&given)).unwrap();
+    assert!(p.join("demo/1.0.0/demo.exe").is_file());
+    // ASSUMPTION: the folder is recorded as given (unresolved).
+    assert_eq!(state(&f).locations.get("demo"), Some(&given));
+    let exe = exe_path(&f.paths, &app("demo", "demo.exe"), &v("1.0.0")).unwrap();
+    assert!(exe.is_file());
+    uninstall(&f.paths, "demo").unwrap();
+    assert!(!p.join("demo").exists());
+}
+
+// ---- Extra: `<folder>\<id>` must not be or contain apps_dir ----
+
+#[test]
+fn app_whose_dir_would_be_apps_dir_is_refused() {
+    let f = fx();
+    let before_exists = f.paths.apps_dir().exists();
+    let r = go_app(&f, "apps", "1.0.0", Some(f.paths.root()));
+    assert_bad_folder(r);
+    assert!(!state(&f).installed.contains_key("apps"));
+    assert_eq!(f.paths.apps_dir().exists(), before_exists);
+    assert!(!f.paths.apps_dir().join(MARKER).exists());
+    assert!(!f.paths.root().join("apps").join(MARKER).exists());
+}
+
+#[test]
+fn app_whose_dir_would_be_apps_dir_is_refused_even_with_other_apps_installed() {
+    let f = fx();
+    go_app(&f, "other", "1.0.0", None).unwrap();
+    assert_bad_folder(go_app(&f, "apps", "1.0.0", Some(f.paths.root())));
+    assert!(f.paths.app_dir("other").join("1.0.0/other.exe").is_file());
+    assert!(!f.paths.apps_dir().join(MARKER).exists());
+}
+
+// ---- R-80: failed first install removes the whole claimed folder ----
+
+fn set_readonly(p: &Path, ro: bool) {
+    let mut perm = std::fs::metadata(p).unwrap().permissions();
+    perm.set_readonly(ro);
+    std::fs::set_permissions(p, perm).unwrap();
+}
+
+struct Unlock(PathBuf);
+#[allow(clippy::permissions_set_readonly_false)] // Windows-only project: this just clears the read-only attribute.
+impl Drop for Unlock {
+    fn drop(&mut self) {
+        if let Ok(m) = std::fs::metadata(&self.0) {
+            let mut perm = m.permissions();
+            perm.set_readonly(false);
+            let _ = std::fs::set_permissions(&self.0, perm);
+        }
+    }
+}
+
+#[test]
+fn failed_state_save_after_swap_removes_claimed_dir_and_retry_succeeds() {
+    let f = fx();
+    let p = picked(&f);
+    go_app(&f, "other", "1.0.0", None).unwrap(); // creates state.json
+    let sf = f.paths.state_file();
+    let _guard = Unlock(sf.clone());
+    set_readonly(&sf, true);
+    let r = go(&f, "1.0.0", Some(&p));
+    assert!(r.is_err(), "state save should fail while read-only");
+    assert!(!p.join("demo").exists(), "claimed dir left behind: {:?}", names(&p.join("demo")));
+    set_readonly(&sf, false);
+    assert!(!state(&f).installed.contains_key("demo"));
+    go(&f, "1.0.0", Some(&p)).unwrap();
+    assert!(p.join("demo/1.0.0/demo.exe").is_file());
+    assert_eq!(state(&f).locations.get("demo"), Some(&p));
+}
+
+#[test]
+fn failed_install_into_preexisting_marked_dir_does_not_remove_it() {
+    let f = fx();
+    let p = picked(&f);
+    go_app(&f, "other", "1.0.0", None).unwrap();
+    std::fs::create_dir_all(p.join("demo")).unwrap();
+    std::fs::write(p.join("demo").join(MARKER), b"").unwrap();
+    std::fs::write(p.join("demo/keep.txt"), b"keep").unwrap();
+    let sf = f.paths.state_file();
+    let _guard = Unlock(sf.clone());
+    set_readonly(&sf, true);
+    assert!(go(&f, "1.0.0", Some(&p)).is_err());
+    set_readonly(&sf, false);
+    assert!(p.join("demo").join(MARKER).is_file());
+    assert_eq!(std::fs::read(p.join("demo/keep.txt")).unwrap(), b"keep");
 }
