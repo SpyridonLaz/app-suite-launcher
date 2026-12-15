@@ -1,5 +1,6 @@
 # To do
 
+- [x] Place the publisher badge below the icon on grid cards.
 - [x] Move app colours into optional manifest fields and preserve the signed v2 catalog for older clients.
 
 ## Waiting on the user

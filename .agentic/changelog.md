@@ -2,6 +2,7 @@
 
 Newest first. One line per change.
 
+- 2026-12-15 - Moved the publisher badge below each grid icon to give app names more room.
 - 2026-12-15 — Schema 3 lists repositories only. App manifests supply optional colours with a blue fallback.
 
 ## 2026-12-14

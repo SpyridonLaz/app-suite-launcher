@@ -551,11 +551,6 @@ fn badge_galley(ui: &Ui, text: &str, color: Color32) -> std::sync::Arc<egui::Gal
     ui.painter().layout_job(job)
 }
 
-/// Width `badge` takes.
-fn badge_width(ui: &Ui, text: &str) -> f32 {
-    badge_galley(ui, text, Color32::WHITE).size().x + 12.0
-}
-
 fn version_label(ui: &mut Ui, row: &Row) {
     let accent = theme::app_color(row.app.color);
     match (&row.installed, &row.latest) {
@@ -827,7 +822,7 @@ fn card_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Ac
         },
     );
 
-    // Body: icon beside name + publisher badge and tagline; status, date; actions at the bottom.
+    // Body: icon beside name and tagline; publisher below the icon, then status and date; actions at the bottom.
     let body = Rect::from_min_max(
         egui::pos2(rect.left() + CARD_PAD, strip.bottom() + 18.0),
         rect.max - vec2(CARD_PAD, CARD_PAD),
@@ -835,6 +830,7 @@ fn card_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Ac
     let name_size = 22.0;
     let tagline_size = 13.5;
     in_card(ui, (&row.app.id, "body"), body, Layout::top_down(Align::Min), clip, |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
         ui.horizontal(|ui| {
             let (slot, _) = ui.allocate_exact_size(vec2(CARD_ICON, CARD_ICON), Sense::hover());
             let icon = slot.translate(vec2(0.0, -4.0 * t));
@@ -848,35 +844,26 @@ fn card_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Ac
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.add_space(((CARD_ICON - name_size * 1.25 - tagline_size * 1.3 - 4.0) / 2.0).max(0.0));
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().interact_size.y = 0.0;
-                    // Long names are cut with "…" so the badge and the card edge stay in place.
-                    let badge_text = publisher_badge_text(&row.app.publisher);
-                    let badge_room = badge_text.as_deref().map_or(0.0, |b| badge_width(ui, b) + 8.0);
-                    let name_room = (ui.available_width() - badge_room).max(40.0);
-                    ui.scope(|ui| {
-                        ui.set_max_width(name_room);
-                        ui.add(
-                            egui::Label::new(theme::app_name(
-                                &row.app.name,
-                                name_size,
-                                theme::TEXT_STRONG,
-                                theme::app_color(row.app.color),
-                            ))
-                            .truncate(),
-                        );
-                    });
-                    if let Some(text) = badge_text {
-                        badge(ui, &text, theme::ACCENT_INK);
-                    }
-                });
+                ui.add(
+                    egui::Label::new(theme::app_name(
+                        &row.app.name,
+                        name_size,
+                        theme::TEXT_STRONG,
+                        theme::app_color(row.app.color),
+                    ))
+                    .truncate(),
+                );
                 ui.add(
                     egui::Label::new(RichText::new(&row.app.tagline).size(tagline_size).color(theme::TEXT_MUTED))
                         .truncate(),
                 );
             });
         });
-        ui.add_space(14.0);
+        if let Some(text) = publisher_badge_text(&row.app.publisher) {
+            badge(ui, &text, theme::ACCENT_INK);
+        } else {
+            ui.add_space(14.0);
+        }
         let status = row.status();
         let pinned = prefs.is_pinned(&row.app.id);
         let hidden = prefs.is_hidden(&row.app.id);
@@ -895,7 +882,6 @@ fn card_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Ac
                     badge(ui, "Hidden", theme::TEXT_MUTED);
                 }
             });
-            ui.add_space(8.0);
         }
         if !row.released.is_empty() {
             ui.label(RichText::new(format!("Last updated: {}", row.released)).size(12.0).color(theme::TEXT_FAINT));
