@@ -463,7 +463,7 @@ impl LauncherApp {
             }
             Action::Refresh => {
                 self.status_line = "Checking for updates…".to_owned();
-                self.backend.send(Command::Refresh);
+                self.backend.send(Command::RefreshNow);
             }
             Action::LauncherUpdate => {
                 if let Some(update) = &mut self.launcher_update {

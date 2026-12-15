@@ -2,6 +2,7 @@
 
 Newest first. One line per change.
 
+- 2026-12-15 - v0.9.0: the round refresh button also checks for a newer launcher every time; the 6 h wait now applies only to automatic refreshes (start-up, sign-in/out).
 - 2026-12-15 - v0.8.0: launcher icon drops the white frame; the F is larger and re-placed on the pixel grid at 16, 24 and 32 px. Grid cards show the publisher badge under the app name. New rule: every non-catalog change bumps the minor version.
 - 2026-12-15 - Moved the publisher badge below each grid icon to give app names more room.
 - 2026-12-15 — Schema 3 lists repositories only. App manifests supply optional colours with a blue fallback.

@@ -27,7 +27,10 @@ use crate::{CATALOG_BRANCH, LAUNCHER_REPO, auth, launch, self_update};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     /// Reload the catalog, installed versions, every app's releases and the launcher's own.
+    /// The launcher check is skipped when one found nothing less than `LAUNCHER_CHECK_EVERY` ago.
     Refresh,
+    /// `Refresh` asked for by the user: the launcher check always runs.
+    RefreshNow,
     /// Install (or reinstall) exactly this version. `folder` is where a first install goes
     /// (`<folder>\<id>\`); `None`, or an app that is already installed, keeps the usual place.
     Install {
@@ -167,6 +170,8 @@ struct Inner {
     launcher_release: Mutex<Option<(Version, Release)>>,
     updating_launcher: AtomicBool,
     checking_launcher: AtomicBool,
+    /// Set by `RefreshNow`: the next refresh checks the launcher even if it did so recently.
+    force_launcher_check: AtomicBool,
     events: Sender<Event>,
     notify: Box<dyn Fn() + Send + Sync>,
 }
@@ -227,6 +232,7 @@ impl Backend {
             launcher_release: Mutex::new(None),
             updating_launcher: AtomicBool::new(false),
             checking_launcher: AtomicBool::new(false),
+            force_launcher_check: AtomicBool::new(false),
             events,
             notify: Box::new(notify),
         });
@@ -262,6 +268,10 @@ impl Backend {
         let inner = &self.inner;
         match command {
             Command::Refresh => request_refresh(inner),
+            Command::RefreshNow => {
+                inner.force_launcher_check.store(true, Ordering::SeqCst);
+                request_refresh(inner);
+            }
             Command::Install { id, version, folder } => {
                 inner.cancel_install.store(false, Ordering::SeqCst);
                 let _ = self.jobs.send(Job::Install { id, version, folder });
@@ -432,8 +442,9 @@ fn refresh(inner: &Inner) {
     }
 
     // A failed launcher check stays silent here; "Check for updates" reports errors. After a
-    // check that found nothing, automatic ones wait `LAUNCHER_CHECK_EVERY` (the button doesn't).
-    if !launcher_checked_recently(&cache_dir, SystemTime::now()) {
+    // check that found nothing, automatic ones wait `LAUNCHER_CHECK_EVERY` (`RefreshNow` doesn't).
+    let forced = inner.force_launcher_check.swap(false, Ordering::SeqCst);
+    if should_check_launcher(forced, &cache_dir, SystemTime::now()) {
         match check_launcher(inner, &client) {
             Ok(Some(event)) => inner.emit(event),
             Ok(None) => inner.emit(Event::NoLauncherUpdate),
@@ -460,6 +471,12 @@ pub fn launcher_checked_recently(cache_dir: &Path, now: SystemTime) -> bool {
     };
     let checked = UNIX_EPOCH + Duration::from_secs(secs);
     now.duration_since(checked).is_ok_and(|age| age < LAUNCHER_CHECK_EVERY)
+}
+
+/// Whether a refresh checks for a newer launcher: always when `forced` (the refresh button),
+/// otherwise only when no check found nothing in the last `LAUNCHER_CHECK_EVERY`.
+pub fn should_check_launcher(forced: bool, cache_dir: &Path, now: SystemTime) -> bool {
+    forced || !launcher_checked_recently(cache_dir, now)
 }
 
 /// Remembers when a check found no update; forgets it when one did (so it's offered every start).
