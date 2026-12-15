@@ -1,8 +1,8 @@
 {
-  "schema": 2,
+  "schema": 3,
   "apps": [
-    { "repo": "SpyridonLaz/gitforge", "color": "#91A7CC" },
-    { "repo": "SpyridonLaz/bitburrow", "color": "#006F61" },
-    { "repo": "SpyridonLaz/themeForge", "color": "#E8743B" }
+    { "repo": "SpyridonLaz/gitforge" },
+    { "repo": "SpyridonLaz/bitburrow" },
+    { "repo": "SpyridonLaz/themeForge" }
   ]
 }

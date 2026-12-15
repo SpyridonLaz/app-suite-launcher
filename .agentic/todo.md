@@ -1,5 +1,7 @@
 # To do
 
+- [x] Move app colours into optional manifest fields and preserve the signed v2 catalog for older clients.
+
 ## Waiting on the user
 - [ ] Publish the first BitBurrow preview, merge the catalog update and verify installation with prereleases enabled.
 - [ ] Answer the open questions in `decisions.md` → Open

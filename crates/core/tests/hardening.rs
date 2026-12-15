@@ -20,7 +20,7 @@ fn key() -> CatalogKey {
 }
 
 fn doc() -> Vec<u8> {
-    serde_json::to_vec(&json!({"schema": 2, "apps": [{"repo": "o/a", "color": "#112233"}]})).unwrap()
+    serde_json::to_vec(&json!({"schema": 3, "apps": [{"repo": "o/a", "color": "#112233"}]})).unwrap()
 }
 
 // ---- R-5: SemVer precedence, build metadata ignored ----

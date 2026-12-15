@@ -20,11 +20,11 @@ fn sign(seed: u8, bytes: &[u8]) -> String {
     BASE64.encode(signing_key(seed).sign(bytes).to_bytes())
 }
 
-const DOC: &[u8] = br##"{"schema":2,"apps":[{"repo":"o/demo","color":"#112233"}]}"##;
+const DOC: &[u8] = br##"{"schema":3,"apps":[{"repo":"o/demo","color":"#112233"}]}"##;
 
 fn write_cache(dir: &TempDir, bytes: &[u8], sig: &str) {
-    std::fs::write(dir.join("apps.v2.json"), bytes).unwrap();
-    std::fs::write(dir.join("apps.v2.json.sig"), sig).unwrap();
+    std::fs::write(dir.join("apps.v3.json"), bytes).unwrap();
+    std::fs::write(dir.join("apps.v3.json.sig"), sig).unwrap();
 }
 
 // ---- load_cache (test key) ----
@@ -83,10 +83,10 @@ fn cache_missing_either_file_is_none() {
     let dir = TempDir::new("cache");
     assert!(load_cache(dir.path(), &key(1)).is_none(), "empty dir");
     assert!(load_cache(&dir.join("nope"), &key(1)).is_none(), "no dir");
-    std::fs::write(dir.join("apps.v2.json"), DOC).unwrap();
+    std::fs::write(dir.join("apps.v3.json"), DOC).unwrap();
     assert!(load_cache(dir.path(), &key(1)).is_none(), "no sig");
-    std::fs::remove_file(dir.join("apps.v2.json")).unwrap();
-    std::fs::write(dir.join("apps.v2.json.sig"), sign(1, DOC)).unwrap();
+    std::fs::remove_file(dir.join("apps.v3.json")).unwrap();
+    std::fs::write(dir.join("apps.v3.json.sig"), sign(1, DOC)).unwrap();
     assert!(load_cache(dir.path(), &key(1)).is_none(), "no catalog");
 }
 
@@ -126,15 +126,15 @@ fn load_falls_back_to_bundled_when_the_network_fails() {
 #[test]
 fn load_rejects_a_network_catalog_signed_with_the_wrong_key() {
     let server = Server::start();
-    server.route("/repos/o/launcher/contents/catalog/apps.v2.json?ref=main", Reply::ok(DOC));
-    server.route("/repos/o/launcher/contents/catalog/apps.v2.json.sig?ref=main", Reply::ok(sign(9, DOC)));
+    server.route("/repos/o/launcher/contents/catalog/apps.v3.json?ref=main", Reply::ok(DOC));
+    server.route("/repos/o/launcher/contents/catalog/apps.v3.json.sig?ref=main", Reply::ok(sign(9, DOC)));
     let dir = TempDir::new("load");
     let cache = dir.join("cache");
     let loaded = load(&Client::with_base(&server.base(), None), "o/launcher", "main", &cache);
     assert_eq!(loaded.source, Source::Bundled, "an untrusted catalog must never be used");
     assert!(loaded.catalog.get("demo").is_none());
     assert!(loaded.warning.unwrap().contains("rejected"));
-    assert!(!cache.join("apps.v2.json").exists(), "an unverified catalog must not be cached");
+    assert!(!cache.join("apps.v3.json").exists(), "an unverified catalog must not be cached");
 }
 
 #[test]
@@ -150,8 +150,8 @@ fn load_ignores_a_cache_that_was_not_signed_with_the_pinned_key() {
 #[test]
 fn load_rejects_a_non_text_signature() {
     let server = Server::start();
-    server.route("/repos/o/launcher/contents/catalog/apps.v2.json?ref=main", Reply::ok(DOC));
-    server.route("/repos/o/launcher/contents/catalog/apps.v2.json.sig?ref=main", Reply::ok(vec![0xff, 0xfe]));
+    server.route("/repos/o/launcher/contents/catalog/apps.v3.json?ref=main", Reply::ok(DOC));
+    server.route("/repos/o/launcher/contents/catalog/apps.v3.json.sig?ref=main", Reply::ok(vec![0xff, 0xfe]));
     let dir = TempDir::new("load");
     let loaded = load(&Client::with_base(&server.base(), None), "o/launcher", "main", dir.path());
     assert_eq!(loaded.source, Source::Bundled);
@@ -164,7 +164,7 @@ fn load_asks_for_the_catalog_and_signature_paths_on_the_branch() {
     let dir = TempDir::new("load");
     let _ = load(&Client::with_base(&server.base(), None), "o/launcher", "dev", dir.path());
     let paths: Vec<_> = server.requests().into_iter().map(|r| r.path).collect();
-    assert_eq!(paths[0], "/repos/o/launcher/contents/catalog/apps.v2.json?ref=dev");
+    assert_eq!(paths[0], "/repos/o/launcher/contents/catalog/apps.v3.json?ref=dev");
 }
 
 #[test]
@@ -177,13 +177,13 @@ fn load_on_the_catalog_branch_asks_for_both_files_on_that_ref() {
     let server = Server::start();
     let dir = TempDir::new("load-catalog-branch");
     // The signature is only requested once the catalog itself downloaded.
-    server.route("/repos/o/launcher/contents/catalog/apps.v2.json?ref=catalog", Reply::ok(DOC));
-    server.route("/repos/o/launcher/contents/catalog/apps.v2.json.sig?ref=catalog", Reply::ok("x"));
+    server.route("/repos/o/launcher/contents/catalog/apps.v3.json?ref=catalog", Reply::ok(DOC));
+    server.route("/repos/o/launcher/contents/catalog/apps.v3.json.sig?ref=catalog", Reply::ok("x"));
     let _ = load(&Client::with_base(&server.base(), None), "o/launcher", suite_native::CATALOG_BRANCH, dir.path());
     let paths: Vec<_> = server.requests().into_iter().map(|r| r.path).collect();
-    assert!(paths.contains(&"/repos/o/launcher/contents/catalog/apps.v2.json?ref=catalog".to_string()), "{paths:?}");
+    assert!(paths.contains(&"/repos/o/launcher/contents/catalog/apps.v3.json?ref=catalog".to_string()), "{paths:?}");
     assert!(
-        paths.contains(&"/repos/o/launcher/contents/catalog/apps.v2.json.sig?ref=catalog".to_string()),
+        paths.contains(&"/repos/o/launcher/contents/catalog/apps.v3.json.sig?ref=catalog".to_string()),
         "{paths:?}"
     );
 }
@@ -205,7 +205,7 @@ fn cache_with_a_validly_signed_schema_1_catalog_is_none() {
 }
 
 #[test]
-fn bundled_catalog_is_schema_2_with_gitforge_and_bitburrow() {
+fn bundled_catalog_is_schema_3_with_gitforge_and_bitburrow() {
     let c = catalog::bundled();
     assert!(c.get("gitforge").is_some());
     assert!(c.get("bitburrow").is_some());
@@ -213,7 +213,7 @@ fn bundled_catalog_is_schema_2_with_gitforge_and_bitburrow() {
 }
 
 #[test]
-fn catalog_paths_are_the_v2_files() {
-    assert_eq!(catalog::CATALOG_PATH, "catalog/apps.v2.json");
-    assert_eq!(catalog::SIGNATURE_PATH, "catalog/apps.v2.json.sig");
+fn catalog_paths_are_the_v3_files() {
+    assert_eq!(catalog::CATALOG_PATH, "catalog/apps.v3.json");
+    assert_eq!(catalog::SIGNATURE_PATH, "catalog/apps.v3.json.sig");
 }

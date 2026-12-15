@@ -4,10 +4,10 @@
 //! validation. A row that fails validation is skipped (and reported), so one bad entry can't
 //! take the whole library down; a document with no valid rows is rejected.
 //!
-//! Format (schema 2): only which repos are in the suite, and each app's colour.
+//! Format (schema 3): only which repos are in the suite.
 //! ```json
-//! { "schema": 2,
-//!   "apps": [ { "repo": "owner/notepad-ai", "color": "#4F8CFF" } ] }
+//! { "schema": 3,
+//!   "apps": [ { "repo": "owner/notepad-ai" } ] }
 //! ```
 //! Everything else (name, tagline, description, features, exe, icon, website) comes from the app's
 //! own repo: its `launcher-entry.json` (see [`Manifest`]), its releases and its owner. Unknown
@@ -28,7 +28,7 @@ pub const MAX_APPS: usize = 64;
 /// Longest signature text accepted (base64 of 64 bytes is 88 chars, plus whitespace).
 pub const MAX_SIGNATURE_CHARS: usize = 128;
 /// The only schema this launcher understands.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 /// Name ending that marks a release asset as the app's Windows package, when the manifest gives no
 /// `asset_pattern`.
 pub const WINDOWS_PACKAGE_SUFFIX: &str = "-win-x64.zip";
@@ -39,9 +39,12 @@ pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 /// Most features a manifest may list.
 pub const MAX_FEATURES: usize = 12;
 
-/// An sRGB colour from the catalog (`#RRGGBB`).
+/// An sRGB app colour (`#RRGGBB`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgb(pub [u8; 3]);
+
+/// Accent for apps without a valid manifest colour.
+pub const DEFAULT_COLOR: Rgb = Rgb([0x4F, 0x8C, 0xFF]);
 
 /// A GitHub repository, `owner/name`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +66,7 @@ pub struct Feature {
     pub text: String,
 }
 
-/// One app: the catalog row (repo, colour) plus what its repo says about it.
+/// One app: the catalog repository plus what its repo says about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppEntry {
     /// Machine name derived from the repo name: lowercase letters, digits and inner hyphens.
@@ -139,7 +142,7 @@ impl AppEntry {
         })
     }
 
-    /// Takes every field the manifest sets. Id, repo, publisher and colour never come from it.
+    /// Takes every field the manifest sets. Id, repo and publisher never come from it.
     #[must_use]
     pub fn with_manifest(mut self, manifest: &Manifest) -> Self {
         let pick = |field: &Option<String>, current: &mut String| {
@@ -147,6 +150,9 @@ impl AppEntry {
                 current.clone_from(value);
             }
         };
+        if let Some(color) = manifest.color {
+            self.color = color;
+        }
         pick(&manifest.name, &mut self.name);
         pick(&manifest.tagline, &mut self.tagline);
         pick(&manifest.description, &mut self.description);
@@ -211,10 +217,11 @@ impl AppEntry {
 
 /// `launcher-entry.json` at the root of an app's repo, read at the release tag. Every field is
 /// optional; a field that fails its check is left out (and listed in `warnings`) instead of
-/// rejecting the whole file. `id`, `repo`, `publisher` and `color` are ignored: those come from
+/// rejecting the whole file. `id`, `repo` and `publisher` are ignored: those come from
 /// the catalog and the repo.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Manifest {
+    pub color: Option<Rgb>,
     pub name: Option<String>,
     pub tagline: Option<String>,
     pub description: Option<String>,
@@ -258,6 +265,15 @@ impl Manifest {
             }
         };
         let mut warnings = Vec::new();
+        m.color = match object.get("color") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(s)) if s.trim().is_empty() => None,
+            Some(serde_json::Value::String(s)) => parse_color(s).map_err(|e| warnings.push(e)).ok(),
+            Some(_) => {
+                warnings.push("color is not a string".into());
+                None
+            }
+        };
         m.name = text("name", &|s| check_text("name", s, 60, false), &mut warnings);
         m.tagline = text("tagline", &|s| check_text("tagline", s, 120, false), &mut warnings);
         m.description = text("description", &|s| check_paragraphs("description", s, 2000), &mut warnings);
@@ -500,14 +516,12 @@ struct RawCatalog {
 #[derive(Deserialize)]
 struct RawRow {
     repo: String,
-    color: String,
 }
 
 impl RawRow {
     fn validate(self) -> Result<AppEntry, String> {
         let repo = parse_repo(&self.repo)?;
-        let color = parse_color(&self.color)?;
-        AppEntry::from_repo(repo, color)
+        AppEntry::from_repo(repo, DEFAULT_COLOR)
     }
 }
 

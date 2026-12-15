@@ -1,5 +1,7 @@
 # Decisions
 
+- 2026-12-15 — Schema 3 supersedes the earlier colour rule. The signed catalog selects repositories. Each app supplies its own optional accent in `launcher-entry.json`. See `docs/app-contract.md` for defaults.
+
 Never re-propose a rejected or superseded idea without new information.
 
 ## Open (ask the user; recommendation in brackets)

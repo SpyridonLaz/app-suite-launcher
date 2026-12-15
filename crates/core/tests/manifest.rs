@@ -430,9 +430,21 @@ fn with_manifest_never_changes_identity() {
     let m = parse(json!({"id": "evil", "repo": "x/y", "publisher": "Evil", "color": "#FFFFFF"}));
     let before = entry("o/my_app");
     let after = before.clone().with_manifest(&m);
-    assert_eq!(after, before);
-    assert_eq!((after.id.as_str(), after.publisher.as_str(), after.color), ("my-app", "o", Rgb([1, 2, 3])));
+    assert_eq!(after.color, Rgb([255, 255, 255]));
+    assert_eq!(after.id, before.id);
+    assert_eq!(after.publisher, before.publisher);
     assert_eq!(after.repo.to_string(), "o/my_app");
+}
+
+#[test]
+fn manifest_color_preserves_other_fields_and_defaults() {
+    for value in [json!(null), json!(""), json!(5), json!("#fff"), json!("#GGGGGG"), json!("abcdef")] {
+        let m = parse(json!({"name":"Example", "color":value}));
+        let app = entry("o/demo").with_manifest(&m);
+        assert_eq!(app.color, Rgb([1, 2, 3]));
+        assert_eq!(app.name, "Example");
+    }
+    assert_eq!(one("color", json!("#aBcDeF")).color, Some(Rgb([171, 205, 239])));
 }
 
 #[test]
@@ -605,7 +617,7 @@ fn asset_issue_display_strings() {
 
 #[test]
 fn catalog_entries_flow_into_pick_asset() {
-    let bytes = serde_json::to_vec(&json!({"schema": 2, "apps": [{"repo": "o/App_X", "color": "#000000"}]})).unwrap();
+    let bytes = serde_json::to_vec(&json!({"schema": 3, "apps": [{"repo": "o/App_X", "color": "#000000"}]})).unwrap();
     let c = Catalog::parse_unverified(&bytes).unwrap();
     assert_eq!(c.apps[0].pick_asset(&v("1.0.0"), ["z-win-x64.zip"]), Ok("z-win-x64.zip".into()));
 }

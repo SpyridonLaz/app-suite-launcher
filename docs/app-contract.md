@@ -25,9 +25,9 @@ It doesn't matter how the app was made (Claude, ChatGPT/Codex, by hand) or in wh
 | Works when started with the working directory set to its own folder, and also when not (resolve files relative to the exe, not the CWD). | The launcher starts it from its install folder; a shortcut may not. |
 
 ## 3. `launcher-entry.json` (at the root of the app's repo)
-Read at the tag of the newest release (stable first, else the newest pre-release; with no release, from the default branch), so it must be committed before tagging. Every field is optional; one that fails its check is ignored, the rest still apply. `id`, `repo`, `publisher` and `color` in the file are ignored.
+Read at the tag of the newest release (stable first, else the newest pre-release; with no release, from the default branch), so it must be committed before tagging. A missing file uses all the defaults below. Missing or invalid fields use their own defaults and leave valid fields intact. `id`, `repo` and `publisher` in the file are ignored.
 ```json
-{ "name": "My App", "tagline": "What it's for, in a few words",
+{ "name": "My App", "color": "#4F8CFF", "tagline": "What it's for, in a few words",
   "description": "A paragraph or two for the details view.",
   "features": [ { "title": "Sketches", "text": "Lines, arcs and splines with constraints." } ],
   "platforms": ["Windows"],
@@ -35,6 +35,7 @@ Read at the tag of the newest release (stable first, else the newest pre-release
 ```
 | Field | Rule | When missing |
 |---|---|---|
+| `color` | `#RRGGBB` | `#4F8CFF` |
 | `name` | ≤ 60 chars | the repo name |
 | `tagline` | ≤ 120 chars, one line | the repo's GitHub description |
 | `description` | ≤ 2000 chars, line breaks allowed | none |
@@ -47,13 +48,12 @@ Read at the tag of the newest release (stable first, else the newest pre-release
 
 The launcher keeps each tag's copy (and icon) in its cache, so changing the file takes effect with the next release.
 
-## 4. Catalog entry (in the launcher repo: `catalog/apps.json`, schema 2)
+## 4. Catalog entry (in the launcher repo: `catalog/apps.json`, schema 3)
 ```json
-{ "repo": "owner/my-app", "color": "#4F8CFF" }
+{ "repo": "owner/my-app" }
 ```
 | Field | Rule |
 |---|---|
 | `repo` | `owner/name` of the app's GitHub repo, as it is named now (a renamed repo shows "renamed or moved" until this is updated). |
-| `color` | `#RRGGBB`, the app's accent. |
 
-The install id (and folder, `apps\<id>\`) is the repo name in lowercase with other characters turned into `-`: renaming the repo changes it. The publisher is the repo owner. An invalid entry is skipped (others still load). After editing, the catalog is re-signed by the launcher repo's GitHub Action and published as `catalog/apps.v2.json` on the `catalog` branch — never commit a hand-made `.sig`.
+The install id (and folder, `apps\<id>\`) is the repo name in lowercase with other characters turned into `-`: renaming the repo changes it. The publisher is the repo owner. An invalid entry is skipped (others still load). After editing, the catalog is re-signed by the launcher repo's GitHub Action and published as `catalog/apps.v3.json` on the `catalog` branch — never commit a hand-made `.sig`.

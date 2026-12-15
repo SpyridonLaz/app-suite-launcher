@@ -240,7 +240,7 @@ pub fn app_name(name: &str, size: f32, base: Color32, accent: Color32) -> egui::
     job
 }
 
-/// An app's catalog colour.
+/// An app's resolved accent.
 pub fn app_color(rgb: suite_core::Rgb) -> Color32 {
     let [r, g, b] = rgb.0;
     Color32::from_rgb(r, g, b)

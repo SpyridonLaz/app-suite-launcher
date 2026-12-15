@@ -184,10 +184,10 @@ fn zero_retry_after_is_clamped_to_one_second() {
 
 fn catalog_paths() -> (&'static str, &'static str, &'static str, &'static str) {
     (
-        "/o/launcher/main/catalog/apps.v2.json",
-        "/o/launcher/main/catalog/apps.v2.json.sig",
-        "/repos/o/launcher/contents/catalog/apps.v2.json?ref=main",
-        "/repos/o/launcher/contents/catalog/apps.v2.json.sig?ref=main",
+        "/o/launcher/main/catalog/apps.v3.json",
+        "/o/launcher/main/catalog/apps.v3.json.sig",
+        "/repos/o/launcher/contents/catalog/apps.v3.json?ref=main",
+        "/repos/o/launcher/contents/catalog/apps.v3.json.sig?ref=main",
     )
 }
 
@@ -291,7 +291,7 @@ fn catalog_without_raw_host_uses_only_the_api() {
 fn catalog_with_a_bad_raw_signature_falls_back_to_the_api() {
     let server = Server::start();
     let (raw_c, raw_s, api_c, _) = catalog_paths();
-    server.route(raw_c, Reply::ok(r##"{"schema":2,"apps":[{"repo":"o/demo","color":"#112233"}]}"##));
+    server.route(raw_c, Reply::ok(r##"{"schema":3,"apps":[{"repo":"o/demo","color":"#112233"}]}"##));
     server.route(raw_s, Reply::ok("AAAA"));
     let client = Client::with_base(&server.base(), None).with_raw_base(&server.base());
     let dir = TempDir::new("cat");
@@ -552,7 +552,7 @@ mod signed {
     use ed25519_dalek::{Signer, SigningKey};
     use suite_core::CatalogKey;
 
-    const DOC: &[u8] = br##"{"schema":2,"apps":[{"repo":"o/demo","color":"#112233"}]}"##;
+    const DOC: &[u8] = br##"{"schema":3,"apps":[{"repo":"o/demo","color":"#112233"}]}"##;
 
     fn sk(seed: u8) -> SigningKey {
         SigningKey::from_bytes(&[seed; 32])

@@ -12,11 +12,11 @@ pub const PUBLIC_KEY_HEX: &str = include_str!("../../core/assets/catalog.pub");
 /// The catalog as it was when this launcher was built; trusted because it ships inside the exe.
 const BUNDLED_CATALOG: &[u8] = include_bytes!("../../../catalog/apps.json");
 
-/// Schema 2 (repo + colour rows). Launchers up to 0.4.x read the old `apps.json`, no longer published.
-pub const CATALOG_PATH: &str = "catalog/apps.v2.json";
-pub const SIGNATURE_PATH: &str = "catalog/apps.v2.json.sig";
-const CACHE_FILE: &str = "apps.v2.json";
-const CACHE_SIG_FILE: &str = "apps.v2.json.sig";
+/// Schema 3 lists repositories only. Older clients keep their signed v2 snapshot.
+pub const CATALOG_PATH: &str = "catalog/apps.v3.json";
+pub const SIGNATURE_PATH: &str = "catalog/apps.v3.json.sig";
+const CACHE_FILE: &str = "apps.v3.json";
+const CACHE_SIG_FILE: &str = "apps.v3.json.sig";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {

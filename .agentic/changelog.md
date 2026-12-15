@@ -2,6 +2,8 @@
 
 Newest first. One line per change.
 
+- 2026-12-15 — Schema 3 lists repositories only. App manifests supply optional colours with a blue fallback.
+
 ## 2026-12-14
 - v0.7.0: close to tray + single instance. Closing the window hides it (tray icon: click/Open shows it, Quit exits; a first Quit during an install only warns); event handling runs in `logic()` so installs continue while hidden. A second launch shows the running launcher (`shell.rs`: `File::try_lock` on `AppSuite\launcher.lock` + `show-request` file; self-update restart passes `--restarted` and waits for the old one). Installer: `CloseApplications=force`, uninstall stops a running launcher first. Fewer GitHub requests signed out: catalog from raw.githubusercontent.com (signature-checked, API fallback), About reused for 24 h, automatic launcher check every 6 h, and once rate-limited no API call until the reset, with a message naming the wait and suggesting sign-in. Tests: 680 workspace. Skeptic: PASS WITH NOTES.
 - v0.6.0: dropped support for launchers ≤ 0.3.0 (sign-catalog.yml no longer commits `catalog/apps.json.sig` to main; the file, its test and the stale fetch-depth/git-config lines are gone; risks S-19, R-61, R-62, S-11 fixed). `catalog-sign sign` refuses a `CATALOG_SIGNING_KEY` that isn't the launcher's pinned key and verifies with the pinned key (R-81). Local cleanup: dist-tmp/, target/, stale v1 catalog cache. Tests: 13 new (catalog-sign), workspace green. Skeptic: PASS WITH NOTES ×2 (open: R-82, S-25).

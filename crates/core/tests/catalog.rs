@@ -17,13 +17,13 @@ fn sign(seed: u8, bytes: &[u8]) -> String {
     BASE64.encode(signing_key(seed).sign(bytes).to_bytes())
 }
 
-/// A schema-2 row: only the repo and a colour.
+/// A schema-3 row contains only the repo.
 fn row(repo: &str) -> Value {
-    json!({"repo": repo, "color": "#4F8CFF"})
+    json!({"repo": repo})
 }
 
 fn doc(apps: Vec<Value>) -> Vec<u8> {
-    serde_json::to_vec(&json!({"schema": 2, "apps": apps})).unwrap()
+    serde_json::to_vec(&json!({"schema": 3, "apps": apps})).unwrap()
 }
 
 /// Parses a catalog with one good row plus `candidate`; returns the skip reason if the candidate is skipped.
@@ -178,7 +178,7 @@ fn schema_1_is_unsupported() {
 
 #[test]
 fn other_schemas_are_unsupported() {
-    for s in [0, 3, 99] {
+    for s in [0, 2, 4, 99] {
         let b = serde_json::to_vec(&json!({"schema": s, "apps": [row("o/a")]})).unwrap();
         assert_eq!(Catalog::parse_unverified(&b), Err(CatalogError::UnsupportedSchema(s)));
     }
@@ -215,7 +215,7 @@ fn invalid_rows_are_skipped_and_order_kept() {
         row("o/b"),
         row("not a repo"),
         row("o/a"),
-        json!({"repo": "o/no-color"}),
+        json!({"repo": "o/bad repo"}),
         json!(5),
     ]))
     .unwrap();
@@ -223,7 +223,7 @@ fn invalid_rows_are_skipped_and_order_kept() {
     assert_eq!(ids, ["b", "a"]);
     assert_eq!(c.skipped.len(), 3);
     assert_eq!((c.skipped[0].index, c.skipped[0].id.as_deref()), (1, Some("not a repo")));
-    assert_eq!((c.skipped[1].index, c.skipped[1].id.as_deref()), (3, Some("o/no-color")));
+    assert_eq!((c.skipped[1].index, c.skipped[1].id.as_deref()), (3, Some("o/bad repo")));
     assert_eq!((c.skipped[2].index, c.skipped[2].id.as_deref()), (4, None));
 }
 
@@ -255,7 +255,7 @@ fn good_rows_map_to_entries_with_defaults() {
     assert_eq!(a.name, "GitForge");
     assert_eq!(a.publisher, "SpyridonLaz");
     assert_eq!(a.repo.to_string(), "SpyridonLaz/GitForge");
-    assert_eq!(a.color.0, [0x3B, 0x82, 0xF6]);
+    assert_eq!(a.color.0, [0x4F, 0x8C, 0xFF]);
     assert_eq!(a.tagline, "");
     assert_eq!(a.description, "");
     assert_eq!(
@@ -308,7 +308,7 @@ fn legacy_schema_1_fields_are_ignored() {
     r["name"] = json!("Other Name");
     r["exe"] = json!("../evil.exe");
     r["future"] = json!({"x": 1});
-    let b = serde_json::to_vec(&json!({"schema": 2, "extra": true, "apps": [r]})).unwrap();
+    let b = serde_json::to_vec(&json!({"schema": 3, "extra": true, "apps": [r]})).unwrap();
     let c = Catalog::parse_unverified(&b).unwrap();
     assert!(c.skipped.is_empty());
     assert_eq!(c.apps[0].id, "a");
@@ -375,22 +375,10 @@ fn repo_whose_name_gives_no_id_is_skipped() {
 }
 
 #[test]
-fn non_string_repo_or_color_skips_the_row() {
+fn non_string_repo_skips_the_row() {
     assert!(rejected("repo", json!(5)));
-    assert!(rejected("color", json!(5)));
+    assert!(check(with("color", json!(5))).is_ok());
     assert!(rejected("repo", Value::Null));
-}
-
-// ---- color ----
-
-#[test]
-fn color_rules() {
-    assert_eq!(check(with("color", json!("#000000"))).unwrap().color.0, [0, 0, 0]);
-    assert_eq!(check(with("color", json!("#abcdef"))).unwrap().color.0, [0xab, 0xcd, 0xef]);
-    assert_eq!(check(with("color", json!("#ABCDEF"))).unwrap().color.0, [0xab, 0xcd, 0xef]);
-    for bad in ["", "#", "fff", "4F8CFF", "#fff", "#4F8CF", "#4F8CFFF", "#GGGGGG", "#4F8CFF ", "#+12345", "#４F8CFF"] {
-        assert!(rejected("color", json!(bad)), "{bad:?}");
-    }
 }
 
 // ---- id_from_repo_name ----
@@ -466,7 +454,9 @@ fn id_from_repo_name_rejects_windows_device_names() {
 
 #[test]
 fn id_from_repo_name_accepts_names_that_only_contain_a_device_name() {
-    for (name, want) in [("nul-tool", "nul-tool"), ("console", "console"), ("com10", "com10"), ("com0", "com0"), ("lpt", "lpt")] {
+    for (name, want) in
+        [("nul-tool", "nul-tool"), ("console", "console"), ("com10", "com10"), ("com0", "com0"), ("lpt", "lpt")]
+    {
         assert_eq!(id_from_repo_name(name).as_deref(), Ok(want), "{name}");
     }
 }
