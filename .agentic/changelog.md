@@ -2,6 +2,7 @@
 
 Newest first. One line per change.
 
+- 2026-12-15 - v0.7.1: launcher icon drops the white frame; the F is larger and re-placed on the pixel grid at 16, 24 and 32 px.
 - 2026-12-15 - Moved the publisher badge below each grid icon to give app names more room.
 - 2026-12-15 — Schema 3 lists repositories only. App manifests supply optional colours with a blue fallback.
 
