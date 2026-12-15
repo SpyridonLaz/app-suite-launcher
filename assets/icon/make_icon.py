@@ -1,4 +1,4 @@
-"""Draws the launcher icon (monogram F in a square frame, blue middle arm) with the standard library only.
+"""Draws the launcher icon (centered monogram F, blue middle arm) with the standard library only.
 
 Run:  python assets/icon/make_icon.py
 Writes, next to this file:
@@ -6,7 +6,7 @@ Writes, next to this file:
   icon-256.png      preview
   icon-64.rgba      raw 64x64 RGBA, embedded as the window icon (apps/launcher/src/main.rs)
 
-Small sizes get thicker strokes and a larger frame so the F stays readable at 16 px.
+Small sizes get thicker strokes so the F stays readable at 16 px.
 """
 
 import struct
@@ -24,11 +24,11 @@ SS = 4  # supersamples per axis
 
 
 # Hand-placed on the pixel grid for the sizes Windows shows most (taskbar, title bar, Explorer):
-# frame (a, b, w), stem (x1, x2, top, bottom), top arm right edge + its bottom, middle arm (top, bottom, right).
+# stem (x1, x2, top, bottom), top arm right edge + its bottom, middle arm (top, bottom, right).
 PIXEL = {
-    16: dict(frame=(2, 14, 1), stem=(5, 7, 4, 12), top=(12, 6), mid=(7, 9, 10)),
-    24: dict(frame=(3, 21, 1), stem=(8, 11, 7, 17), top=(16, 10), mid=(12, 15, 14)),
-    32: dict(frame=(4, 28, 2), stem=(11, 14, 9, 23), top=(22, 12), mid=(15, 18, 20)),
+    16: dict(stem=(4, 7, 2, 14), top=(13, 5), mid=(7, 10, 11)),
+    24: dict(stem=(8, 11, 4, 20), top=(17, 7), mid=(11, 14, 15)),
+    32: dict(stem=(10, 14, 5, 27), top=(23, 9), mid=(14, 18, 20)),
 }
 
 
@@ -37,35 +37,30 @@ def layout(size):
     if size in PIXEL:
         k = 100 / size
         g = PIXEL[size]
-        a, b, w = (v * k for v in g["frame"])
         x1, x2, yt, yb = (v * k for v in g["stem"])
         tr, tb = (v * k for v in g["top"])
         mt, mb, mr = (v * k for v in g["mid"])
         return [
             ("tile", TILE, None),
-            ("frame", INK, (a, a, b, b, w)),
             ("rect", INK, (x1, yt, x2, yb)),
             ("rect", INK, (x1, yt, tr, tb)),
             ("rect", ACCENT, (x1, mt, mr, mb)),
         ]
+    # F height, width and stroke; bolder at small sizes.
     if size <= 24:
-        a, w, s = 10, 9, 13
+        h, w, s = 66, 52, 18
     elif size <= 48:
-        a, w, s = 16, 6, 10
+        h, w, s = 60, 46, 16
     else:
-        a, w, s = 22, 4, 8
-    b = 100 - a
-    p, q = a + w, b - w  # inner box of the frame
-    n = q - p
-    x0 = p + 0.26 * n
-    yt, yb = p + 0.18 * n, p + 0.82 * n
-    ym = p + 0.5 * n - s / 2
+        h, w, s = 56, 44, 14
+    x0 = 50 - w / 2 + 2  # nudged right: the F's weight sits on its left
+    yt, yb = 50 - h / 2, 50 + h / 2
+    ym = 50 - s / 2
     return [
         ("tile", TILE, None),
-        ("frame", INK, (a, a, b, b, w)),
-        ("rect", INK, (x0, yt, x0 + s, yb)),            # stem
-        ("rect", INK, (x0, yt, p + 0.76 * n, yt + s)),  # top arm
-        ("rect", ACCENT, (x0, ym, p + 0.64 * n, ym + s)),  # middle arm (accent)
+        ("rect", INK, (x0, yt, x0 + s, yb)),               # stem
+        ("rect", INK, (x0, yt, x0 + w, yt + s)),           # top arm
+        ("rect", ACCENT, (x0, ym, x0 + 0.76 * w, ym + s)),  # middle arm (accent)
     ]
 
 
@@ -73,11 +68,6 @@ def inside(kind, data, x, y):
     if kind == "rect":
         x1, y1, x2, y2 = data
         return x1 <= x < x2 and y1 <= y < y2
-    if kind == "frame":
-        a, _, b, _, w = data
-        outer = a <= x < b and a <= y < b
-        inner = a + w <= x < b - w and a + w <= y < b - w
-        return outer and not inner
     raise ValueError(kind)
 
 
