@@ -22,6 +22,7 @@ App Suite Launcher is a native Windows desktop launcher for the user's own AI-bu
 - **Never replace a running app.** Updates wait until the app has exited.
 - Mark invented/sample values as placeholders and ask the user for real ones.
 - After each change, keep `todo.md`, `changelog.md` and `decisions.md` current.
+- **Every change bumps the minor version.** Any change except catalog-only changes (`catalog/`) raises the minor version in the root `Cargo.toml` (0.7.0 → 0.8.0) and updates `Cargo.lock` (`cargo update -w`). Catalog-only changes don't bump the version.
 
 ## How to run
 Toolchain: Rust stable (rustup, MSVC) + VS 2022 Build Tools (C++ workload). If `cargo` isn't found in an old shell, open a new one or use `%USERPROFILE%\.cargo\bin\cargo.exe`.

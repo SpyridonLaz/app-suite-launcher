@@ -1,6 +1,7 @@
 # Decisions
 
-- 2026-12-15 - Keep the grid publisher under the icon. See [grid card layout](design-system.md).
+- 2026-12-15 - The grid publisher badge sits under the app name, beside the icon (supersedes "under the icon"). See [grid card layout](design-system.md).
+- 2026-12-15 - Every non-catalog change bumps the minor version. See the hard rules in [AGENT.md](AGENT.md).
 - 2026-12-15 — Schema 3 supersedes the earlier colour rule. The signed catalog selects repositories. Each app supplies its own optional accent in `launcher-entry.json`. See `docs/app-contract.md` for defaults.
 
 Never re-propose a rejected or superseded idea without new information.

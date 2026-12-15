@@ -822,7 +822,7 @@ fn card_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Ac
         },
     );
 
-    // Body: icon beside name and tagline; publisher below the icon, then status and date; actions at the bottom.
+    // Body: icon beside name, publisher badge and tagline; then status and date; actions at the bottom.
     let body = Rect::from_min_max(
         egui::pos2(rect.left() + CARD_PAD, strip.bottom() + 18.0),
         rect.max - vec2(CARD_PAD, CARD_PAD),
@@ -841,9 +841,11 @@ fn card_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Ac
             let fill = if installed { app_colour } else { grey(app_colour).lerp_to_gamma(app_colour, t) };
             paint_app_icon(ui, row, icon, fill);
             ui.add_space(6.0);
+            let badge_text = publisher_badge_text(&row.app.publisher);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
-                ui.add_space(((CARD_ICON - name_size * 1.25 - tagline_size * 1.3 - 4.0) / 2.0).max(0.0));
+                let badge_h = if badge_text.is_some() { 20.0 + 4.0 } else { 0.0 };
+                ui.add_space(((CARD_ICON - name_size * 1.25 - badge_h - tagline_size * 1.3 - 4.0) / 2.0).max(0.0));
                 ui.add(
                     egui::Label::new(theme::app_name(
                         &row.app.name,
@@ -853,17 +855,16 @@ fn card_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Ac
                     ))
                     .truncate(),
                 );
+                if let Some(text) = &badge_text {
+                    badge(ui, text, theme::ACCENT_INK);
+                }
                 ui.add(
                     egui::Label::new(RichText::new(&row.app.tagline).size(tagline_size).color(theme::TEXT_MUTED))
                         .truncate(),
                 );
             });
         });
-        if let Some(text) = publisher_badge_text(&row.app.publisher) {
-            badge(ui, &text, theme::ACCENT_INK);
-        } else {
-            ui.add_space(14.0);
-        }
+        ui.add_space(10.0);
         let status = row.status();
         let pinned = prefs.is_pinned(&row.app.id);
         let hidden = prefs.is_hidden(&row.app.id);
