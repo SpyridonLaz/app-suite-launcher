@@ -18,11 +18,17 @@ pub struct State {
     /// App id → the folder the user chose to install it in; the app lives in `<folder>\<id>\`.
     /// Apps without an entry live in the launcher's own `apps\` folder.
     pub locations: BTreeMap<String, PathBuf>,
+    /// App id → the folder its own setup.exe installed it in (Program Files or a picked folder).
+    /// These apps have no version subfolder and are removed by their own uninstaller.
+    pub setups: BTreeMap<String, PathBuf>,
 }
 
 impl State {
     /// `<chosen folder>\<id>`, or `apps\<id>` when the app has no recorded folder.
     pub fn app_dir(&self, paths: &Paths, id: &str) -> PathBuf {
+        if let Some(dir) = self.setups.get(id) {
+            return dir.clone();
+        }
         match self.locations.get(id) {
             Some(base) => base.join(id),
             None => paths.app_dir(id),
@@ -31,6 +37,9 @@ impl State {
 
     /// The folder of one installed version inside `app_dir`.
     pub fn version_dir(&self, paths: &Paths, id: &str, version: &Version) -> PathBuf {
+        if self.setups.contains_key(id) {
+            return self.app_dir(paths, id);
+        }
         self.app_dir(paths, id).join(version.to_string())
     }
 

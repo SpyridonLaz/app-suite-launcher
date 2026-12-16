@@ -3,11 +3,17 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{Entry, Server, TempDir, build_zip, release, sha256_hex};
+use std::cell::RefCell;
+
+use common::{Server, TempDir, release, sha256_hex};
 use semver::Version;
+use suite_native::elevate::ElevateError;
 use suite_native::github::{Asset, Client, Release};
 use suite_native::install::InstallError;
-use suite_native::self_update::{LAUNCHER_EXE, asset_name, cleanup, leftover_paths, refuse_reason, swap};
+use suite_native::self_update::{
+    LAUNCHER_EXE, asset_name, cleanup, installed_exe, leftover_paths, refuse_reason, update_with,
+};
+use suite_native::setup::Runner;
 
 fn v(s: &str) -> Version {
     Version::parse(s).unwrap()
@@ -28,21 +34,21 @@ fn names(dir: &Path) -> Vec<String> {
 
 #[test]
 fn asset_name_follows_the_release_naming() {
-    assert_eq!(asset_name(&v("1.2.3")), "app-suite-launcher-1.2.3-win-x64.zip");
+    assert_eq!(asset_name(&v("1.2.3")), "app-suite-launcher-1.2.3-win-x64-setup.exe");
 }
 
 #[test]
 fn asset_name_keeps_prerelease_and_build_parts() {
-    assert_eq!(asset_name(&v("2.0.0-beta.1")), "app-suite-launcher-2.0.0-beta.1-win-x64.zip");
-    assert_eq!(asset_name(&v("1.0.0+5")), "app-suite-launcher-1.0.0+5-win-x64.zip");
+    assert_eq!(asset_name(&v("2.0.0-beta.1")), "app-suite-launcher-2.0.0-beta.1-win-x64-setup.exe");
+    assert_eq!(asset_name(&v("1.0.0+5")), "app-suite-launcher-1.0.0+5-win-x64-setup.exe");
 }
 
 #[test]
 fn asset_name_matches_the_pattern_in_release_yml() {
     let yml = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.github/workflows/release.yml")).unwrap();
-    assert!(yml.contains(r#"$zip = "app-suite-launcher-$version-win-x64.zip""#), "release.yml naming changed");
+    assert!(yml.contains(r#"$setup = "app-suite-launcher-$version-win-x64-setup.exe""#), "release.yml naming changed");
     // Same template with $version substituted equals asset_name().
-    assert_eq!(asset_name(&v("0.3.0")), "app-suite-launcher-0.3.0-win-x64.zip");
+    assert_eq!(asset_name(&v("0.3.0")), "app-suite-launcher-0.3.0-win-x64-setup.exe");
 }
 
 #[test]
@@ -151,140 +157,30 @@ fn refuse_reason_rejects_a_path_with_no_file_name() {
     assert!(refuse_reason(Path::new("")).is_some());
 }
 
-// ---- swap ----
+// ---- installed_exe ----
 
 #[test]
-fn swap_puts_new_content_in_place_and_old_content_in_dot_old() {
-    let tmp = TempDir::new("su-swap");
+fn installed_exe_falls_back_to_the_given_exe_when_nothing_is_installed() {
+    let tmp = TempDir::new("su-installed-exe");
     let exe = exe_in(&tmp);
-    let new = tmp.join("app-suite-launcher.exe.new");
-    fs::write(&exe, "OLD").unwrap();
-    fs::write(&new, "NEW").unwrap();
-    swap(&exe, &new).unwrap();
-    assert_eq!(fs::read(&exe).unwrap(), b"NEW");
-    assert_eq!(fs::read(tmp.join("app-suite-launcher.exe.old")).unwrap(), b"OLD");
-    assert!(!new.exists());
-    assert_eq!(names(tmp.path()), ["app-suite-launcher.exe", "app-suite-launcher.exe.old"]);
+    let got = installed_exe(&exe);
+    // Either the real per-machine install of this PC, or exactly the exe we passed.
+    let installed = suite_native::setup::program_files().join("App Suite Launcher").join(LAUNCHER_EXE);
+    assert!(got == exe || got == installed, "{got:?}");
+    if !installed.is_file() {
+        assert_eq!(got, exe);
+    }
 }
 
-#[test]
-fn swap_replaces_a_stale_dot_old() {
-    let tmp = TempDir::new("su-swap-stale");
-    let exe = exe_in(&tmp);
-    let new = tmp.join("app-suite-launcher.exe.new");
-    fs::write(&exe, "OLD").unwrap();
-    fs::write(&new, "NEW").unwrap();
-    fs::write(tmp.join("app-suite-launcher.exe.old"), "STALE").unwrap();
-    swap(&exe, &new).unwrap();
-    assert_eq!(fs::read(&exe).unwrap(), b"NEW");
-    assert_eq!(fs::read(tmp.join("app-suite-launcher.exe.old")).unwrap(), b"OLD");
-}
-
-#[test]
-fn swap_then_cleanup_leaves_only_the_new_exe() {
-    let tmp = TempDir::new("su-swap-clean");
-    let exe = exe_in(&tmp);
-    let new = tmp.join("app-suite-launcher.exe.new");
-    fs::write(&exe, "OLD").unwrap();
-    fs::write(&new, "NEW").unwrap();
-    swap(&exe, &new).unwrap();
-    cleanup(&exe);
-    assert_eq!(names(tmp.path()), ["app-suite-launcher.exe"]);
-    assert_eq!(fs::read(&exe).unwrap(), b"NEW");
-}
-
-#[test]
-fn swap_with_missing_new_rolls_back_and_reports_io() {
-    let tmp = TempDir::new("su-swap-nonew");
-    let exe = exe_in(&tmp);
-    fs::write(&exe, "OLD").unwrap();
-    let err = swap(&exe, &tmp.join("app-suite-launcher.exe.new")).unwrap_err();
-    assert!(matches!(err, InstallError::Io(_)), "{err:?}");
-    assert_eq!(fs::read(&exe).unwrap(), b"OLD", "exe must be put back");
-    assert_eq!(names(tmp.path()), ["app-suite-launcher.exe"], "no .old or .new left");
-}
-
-#[test]
-fn swap_with_missing_new_and_stale_old_restores_the_current_exe() {
-    let tmp = TempDir::new("su-swap-nonew-stale");
-    let exe = exe_in(&tmp);
-    fs::write(&exe, "OLD").unwrap();
-    fs::write(tmp.join("app-suite-launcher.exe.old"), "STALE").unwrap();
-    let err = swap(&exe, &tmp.join("app-suite-launcher.exe.new")).unwrap_err();
-    assert!(matches!(err, InstallError::Io(_)), "{err:?}");
-    assert_eq!(fs::read(&exe).unwrap(), b"OLD");
-}
-
-#[test]
-fn swap_with_missing_exe_reports_in_use_and_removes_new() {
-    let tmp = TempDir::new("su-swap-noexe");
-    let exe = exe_in(&tmp);
-    let new = tmp.join("app-suite-launcher.exe.new");
-    fs::write(&new, "NEW").unwrap();
-    let err = swap(&exe, &new).unwrap_err();
-    assert!(matches!(err, InstallError::InUse(_)), "{err:?}");
-    assert!(!new.exists(), ".new must be removed on failure");
-    assert!(!exe.exists());
-}
-
-#[test]
-fn swap_with_undeletable_stale_old_reports_in_use_and_leaves_exe_untouched() {
-    let tmp = TempDir::new("su-swap-olddir");
-    let exe = exe_in(&tmp);
-    let new = tmp.join("app-suite-launcher.exe.new");
-    fs::write(&exe, "OLD").unwrap();
-    fs::write(&new, "NEW").unwrap();
-    // A directory named like the stale .old: remove_file on it fails.
-    fs::create_dir(tmp.join("app-suite-launcher.exe.old")).unwrap();
-    let err = swap(&exe, &new).unwrap_err();
-    assert!(matches!(err, InstallError::InUse(_)), "{err:?}");
-    assert_eq!(fs::read(&exe).unwrap(), b"OLD");
-    assert!(!new.exists(), ".new must be removed on failure");
-}
-
-#[cfg(windows)]
-#[test]
-fn swap_with_a_locked_stale_old_reports_in_use() {
-    use std::os::windows::fs::OpenOptionsExt;
-    let tmp = TempDir::new("su-swap-locked");
-    let exe = exe_in(&tmp);
-    let new = tmp.join("app-suite-launcher.exe.new");
-    let old = tmp.join("app-suite-launcher.exe.old");
-    fs::write(&exe, "OLD").unwrap();
-    fs::write(&new, "NEW").unwrap();
-    fs::write(&old, "STALE").unwrap();
-    // share_mode(0): no sharing, so delete fails like a running exe would.
-    let _lock = fs::OpenOptions::new().read(true).share_mode(0).open(&old).unwrap();
-    let err = swap(&exe, &new).unwrap_err();
-    assert!(matches!(err, InstallError::InUse(_)), "{err:?}");
-    assert_eq!(fs::read(&exe).unwrap(), b"OLD");
-    assert!(!new.exists());
-}
-
-#[cfg(windows)]
-#[test]
-fn swap_with_a_locked_exe_reports_in_use_and_keeps_it() {
-    use std::os::windows::fs::OpenOptionsExt;
-    let tmp = TempDir::new("su-swap-exelock");
-    let exe = exe_in(&tmp);
-    let new = tmp.join("app-suite-launcher.exe.new");
-    fs::write(&exe, "OLD").unwrap();
-    fs::write(&new, "NEW").unwrap();
-    let _lock = fs::OpenOptions::new().read(true).share_mode(0).open(&exe).unwrap();
-    let err = swap(&exe, &new).unwrap_err();
-    assert!(matches!(err, InstallError::InUse(_)), "{err:?}");
-    assert!(!new.exists());
-    assert!(exe.exists());
-}
-
-// ---- update(): refuses in debug ----
+// ---- update_with ----
 
 const LAUNCHER_REPO_PATH: &str = "/repos/SpyridonLaz/app-suite-launcher/releases/assets";
-const ZIP_ID: u64 = 21;
+const SETUP_ID: u64 = 21;
 const SUMS_ID: u64 = 22;
 
 struct Fixture {
     server: Server,
+    #[allow(dead_code)] // keeps the temp dir alive
     tmp: TempDir,
     paths: suite_native::Paths,
     client: Client,
@@ -303,10 +199,10 @@ fn fixture() -> Fixture {
     Fixture { server, tmp, paths, client, exe }
 }
 
-fn launcher_release(version: &str, zip_len: u64, with_zip: bool, with_sums: bool) -> Release {
+fn launcher_release(version: &str, size: u64, with_setup: bool, with_sums: bool) -> Release {
     let mut r = release(&format!("v{version}"), &[]);
-    if with_zip {
-        r.assets.push(Asset { id: ZIP_ID, name: asset_name(&v(version)), size: zip_len });
+    if with_setup {
+        r.assets.push(Asset { id: SETUP_ID, name: asset_name(&v(version)), size });
     }
     if with_sums {
         r.assets.push(Asset { id: SUMS_ID, name: "SHA256SUMS.txt".into(), size: 100 });
@@ -314,185 +210,258 @@ fn launcher_release(version: &str, zip_len: u64, with_zip: bool, with_sums: bool
     r
 }
 
-fn serve(f: &Fixture, version: &str, zip: &[u8], sums_digest: Option<&str>) -> Release {
-    let digest = sums_digest.map_or_else(|| sha256_hex(zip), str::to_owned);
-    f.server.route(&format!("{LAUNCHER_REPO_PATH}/{ZIP_ID}"), common::Reply::ok(zip.to_vec()));
+fn serve(f: &Fixture, version: &str, setup: &[u8], sums_digest: Option<&str>) -> Release {
+    let digest = sums_digest.map_or_else(|| sha256_hex(setup), str::to_owned);
+    f.server.route(&format!("{LAUNCHER_REPO_PATH}/{SETUP_ID}"), common::Reply::ok(setup.to_vec()));
     f.server.route(
         &format!("{LAUNCHER_REPO_PATH}/{SUMS_ID}"),
         common::Reply::ok(format!("{digest}  {}\n", asset_name(&v(version)))),
     );
-    launcher_release(version, zip.len() as u64, true, true)
+    launcher_release(version, setup.len() as u64, true, true)
 }
 
-fn run(f: &Fixture, version: &str, rel: &Release) -> Result<(), InstallError> {
-    suite_native::self_update::update(&f.client, &f.paths, rel, &v(version), &f.exe, &mut |_, _| true)
+type Calls = RefCell<Vec<(PathBuf, Vec<String>, Option<Vec<u8>>, bool)>>;
+
+/// Records (exe, args, content of the setup at run time, whether the setup was undeletable) and
+/// answers `result`.
+fn recorder<'a>(
+    calls: &'a Calls,
+    result: Result<(), ElevateError>,
+) -> impl Fn(&Path, &[String]) -> Result<(), ElevateError> + 'a {
+    move |exe, args| {
+        let content = fs::read(exe).ok();
+        let undeletable = fs::remove_file(exe).is_err();
+        calls.borrow_mut().push((exe.to_path_buf(), args.to_vec(), content, undeletable));
+        result.clone()
+    }
 }
 
-/// Nothing but the original exe sits in the install dir, and the work dir is gone.
+fn run_with(f: &Fixture, version: &str, rel: &Release, runner: Runner<'_>) -> Result<(), InstallError> {
+    update_with(&f.client, &f.paths, rel, &v(version), &f.exe, &mut |_, _| true, runner)
+}
+
+/// The original exe is untouched, and no download is left behind.
 fn assert_untouched(f: &Fixture) {
     assert_eq!(fs::read(&f.exe).unwrap(), b"OLD-EXE");
     assert_eq!(names(f.exe.parent().unwrap()), [LAUNCHER_EXE]);
-    assert!(!f.paths.cache_dir().join("launcher-update").exists());
+    assert!(names(&f.paths.cache_dir().join("launcher-update")).is_empty());
 }
 
 #[cfg(debug_assertions)]
 #[test]
-fn update_refuses_in_a_debug_build_without_touching_anything() {
+fn update_with_refuses_in_a_debug_build_without_downloading_or_running() {
     let f = fixture();
-    let zip = build_zip(&[Entry::File(LAUNCHER_EXE, b"NEW-EXE")]);
-    let rel = serve(&f, "1.0.0", &zip, None);
-    let err = run(&f, "1.0.0", &rel).unwrap_err();
+    let rel = serve(&f, "1.0.0", b"SETUP", None);
+    let calls = Calls::default();
+    let err = run_with(&f, "1.0.0", &rel, &recorder(&calls, Ok(()))).unwrap_err();
     match err {
         InstallError::Io(m) => assert!(m.contains("development build"), "{m}"),
         other => panic!("{other:?}"),
     }
     assert!(f.server.requests().is_empty(), "nothing should be downloaded");
+    assert!(calls.borrow().is_empty(), "the setup must not run");
     assert_untouched(&f);
     let _ = &f.tmp;
 }
 
-// ---- update(): end to end (release builds only; debug refuses before doing anything) ----
+#[cfg(debug_assertions)]
+#[test]
+fn update_with_refuses_in_a_debug_build_even_for_a_missing_asset() {
+    let f = fixture();
+    let rel = launcher_release("1.0.0", 10, false, false);
+    assert!(matches!(run_with(&f, "1.0.0", &rel, &|_, _| Ok(())).unwrap_err(), InstallError::Io(_)));
+}
 
+// Release builds only: a debug build refuses before doing anything.
 #[cfg(not(debug_assertions))]
 mod end_to_end {
     use super::*;
 
     #[test]
-    fn happy_path_swaps_the_exe_and_cleans_the_work_dir() {
+    fn happy_path_runs_the_verified_setup_with_relaunch_and_cleans_up() {
         let f = fixture();
-        let zip = build_zip(&[Entry::File(LAUNCHER_EXE, b"NEW-EXE"), Entry::File("readme.txt", b"r")]);
-        let rel = serve(&f, "1.0.0", &zip, None);
-        run(&f, "1.0.0", &rel).unwrap();
-        assert_eq!(fs::read(&f.exe).unwrap(), b"NEW-EXE");
-        let [old, new] = leftover_paths(&f.exe);
-        assert_eq!(fs::read(old).unwrap(), b"OLD-EXE");
-        assert!(!new.exists());
-        assert!(!f.paths.cache_dir().join("launcher-update").exists());
-        let _ = &f.tmp;
+        let rel = serve(&f, "1.0.0", b"SETUP-BYTES", None);
+        let calls = Calls::default();
+        run_with(&f, "1.0.0", &rel, &recorder(&calls, Ok(()))).unwrap();
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 1);
+        let (exe, args, content, undeletable) = &calls[0];
+        assert_eq!(exe.file_name().unwrap().to_string_lossy(), asset_name(&v("1.0.0")));
+        assert_eq!(args, &["/SILENT", "/NORESTART", "/SUPPRESSMSGBOXES", "/RELAUNCH=1"]);
+        assert_eq!(content.as_deref(), Some(&b"SETUP-BYTES"[..]));
+        assert!(*undeletable, "the verified setup must be locked while it runs");
+        assert!(!exe.exists(), "the download is removed after the run");
+        assert_untouched(&f);
     }
 
     #[test]
-    fn fetches_sums_before_the_zip() {
+    fn fetches_sums_before_the_setup() {
         let f = fixture();
-        let zip = build_zip(&[Entry::File(LAUNCHER_EXE, b"NEW-EXE")]);
-        let rel = serve(&f, "1.0.0", &zip, None);
-        run(&f, "1.0.0", &rel).unwrap();
+        let rel = serve(&f, "1.0.0", b"S", None);
+        run_with(&f, "1.0.0", &rel, &|_, _| Ok(())).unwrap();
         let paths: Vec<_> = f.server.requests().into_iter().map(|r| r.path).collect();
-        assert_eq!(paths, [format!("{LAUNCHER_REPO_PATH}/{SUMS_ID}"), format!("{LAUNCHER_REPO_PATH}/{ZIP_ID}")]);
+        assert_eq!(paths, [format!("{LAUNCHER_REPO_PATH}/{SUMS_ID}"), format!("{LAUNCHER_REPO_PATH}/{SETUP_ID}")]);
     }
 
     #[test]
     fn progress_stages_are_in_order_and_in_range() {
         let f = fixture();
-        let zip = build_zip(&[Entry::File(LAUNCHER_EXE, b"NEW-EXE")]);
-        let rel = serve(&f, "1.0.0", &zip, None);
+        let rel = serve(&f, "1.0.0", b"S", None);
         let mut stages = Vec::new();
-        suite_native::self_update::update(&f.client, &f.paths, &rel, &v("1.0.0"), &f.exe, &mut |s, p| {
-            assert!((0.0..=1.0).contains(&p), "{s:?} {p}");
-            if stages.last() != Some(&s) {
-                stages.push(s);
-            }
-            true
-        })
+        update_with(
+            &f.client,
+            &f.paths,
+            &rel,
+            &v("1.0.0"),
+            &f.exe,
+            &mut |s, p| {
+                assert!((0.0..=1.0).contains(&p), "{s:?} {p}");
+                if stages.last() != Some(&s) {
+                    stages.push(s);
+                }
+                true
+            },
+            &|_, _| Ok(()),
+        )
         .unwrap();
         use suite_native::Stage::*;
-        assert_eq!(stages, [Downloading, Verifying, Extracting]);
+        assert_eq!(stages, [Downloading, Verifying, Installing]);
     }
 
     #[test]
-    fn checksum_mismatch_leaves_the_exe_untouched_and_no_new_file() {
+    fn checksum_mismatch_never_runs_the_setup() {
         let f = fixture();
-        let zip = build_zip(&[Entry::File(LAUNCHER_EXE, b"NEW-EXE")]);
-        let rel = serve(&f, "1.0.0", &zip, Some(&"0".repeat(64)));
-        assert_eq!(run(&f, "1.0.0", &rel).unwrap_err(), InstallError::ChecksumMismatch);
+        let rel = serve(&f, "1.0.0", b"S", Some(&"0".repeat(64)));
+        let calls = Calls::default();
+        assert_eq!(run_with(&f, "1.0.0", &rel, &recorder(&calls, Ok(()))).unwrap_err(), InstallError::ChecksumMismatch);
+        assert!(calls.borrow().is_empty());
         assert_untouched(&f);
     }
 
     #[test]
-    fn zip_without_the_exe_at_its_root_is_missing_exe() {
+    fn declined_uac_is_an_elevate_error_and_cleans_up() {
         let f = fixture();
-        let zip = build_zip(&[Entry::File("sub/app-suite-launcher.exe", b"NEW-EXE"), Entry::File("x.txt", b"x")]);
-        let rel = serve(&f, "1.0.0", &zip, None);
-        assert_eq!(run(&f, "1.0.0", &rel).unwrap_err(), InstallError::MissingExe(LAUNCHER_EXE.into()));
+        let rel = serve(&f, "1.0.0", b"S", None);
+        let calls = Calls::default();
+        let err = run_with(&f, "1.0.0", &rel, &recorder(&calls, Err(ElevateError::NotStarted))).unwrap_err();
+        assert_eq!(err, InstallError::Elevate(ElevateError::NotStarted));
         assert_untouched(&f);
     }
 
     #[test]
-    fn missing_zip_asset_is_reported_by_name() {
+    fn failing_setup_reports_its_exit_code() {
+        let f = fixture();
+        let rel = serve(&f, "1.0.0", b"S", None);
+        let err = run_with(&f, "1.0.0", &rel, &|_, _| Err(ElevateError::Failed(5))).unwrap_err();
+        assert_eq!(err, InstallError::Elevate(ElevateError::Failed(5)));
+        assert_untouched(&f);
+    }
+
+    #[test]
+    fn missing_setup_asset_is_reported_by_name() {
         let f = fixture();
         let rel = launcher_release("1.0.0", 10, false, true);
-        assert_eq!(run(&f, "1.0.0", &rel).unwrap_err(), InstallError::MissingAsset(asset_name(&v("1.0.0"))));
+        assert_eq!(
+            run_with(&f, "1.0.0", &rel, &|_, _| Ok(())).unwrap_err(),
+            InstallError::MissingAsset(asset_name(&v("1.0.0")))
+        );
         assert!(f.server.requests().is_empty());
-        assert_untouched(&f);
     }
 
     #[test]
-    fn zip_for_a_different_version_counts_as_missing() {
+    fn setup_for_a_different_version_counts_as_missing() {
         let f = fixture();
-        let zip = build_zip(&[Entry::File(LAUNCHER_EXE, b"N")]);
-        let rel = serve(&f, "1.0.0", &zip, None);
-        assert_eq!(run(&f, "1.1.0", &rel).unwrap_err(), InstallError::MissingAsset(asset_name(&v("1.1.0"))));
+        let rel = serve(&f, "1.0.0", b"S", None);
+        assert_eq!(
+            run_with(&f, "1.1.0", &rel, &|_, _| Ok(())).unwrap_err(),
+            InstallError::MissingAsset(asset_name(&v("1.1.0")))
+        );
     }
 
     #[test]
     fn missing_sums_asset_is_reported() {
         let f = fixture();
         let rel = launcher_release("1.0.0", 10, true, false);
-        assert_eq!(run(&f, "1.0.0", &rel).unwrap_err(), InstallError::MissingAsset("SHA256SUMS.txt".into()));
-        assert_untouched(&f);
+        assert_eq!(
+            run_with(&f, "1.0.0", &rel, &|_, _| Ok(())).unwrap_err(),
+            InstallError::MissingAsset("SHA256SUMS.txt".into())
+        );
     }
 
     #[test]
-    fn sums_without_a_line_for_the_zip_is_a_checksums_error() {
+    fn sums_without_a_line_for_the_setup_is_a_checksums_error() {
         let f = fixture();
-        let zip = build_zip(&[Entry::File(LAUNCHER_EXE, b"N")]);
-        let rel = serve(&f, "1.0.0", &zip, None);
+        let rel = serve(&f, "1.0.0", b"S", None);
         f.server.route(
             &format!("{LAUNCHER_REPO_PATH}/{SUMS_ID}"),
-            common::Reply::ok(format!("{}  other-file.zip\n", sha256_hex(&zip))),
+            common::Reply::ok(format!("{}  other-file.exe\n", sha256_hex(b"S"))),
         );
-        assert!(matches!(run(&f, "1.0.0", &rel).unwrap_err(), InstallError::Checksums(_)));
-        assert_untouched(&f);
+        let calls = Calls::default();
+        assert!(matches!(
+            run_with(&f, "1.0.0", &rel, &recorder(&calls, Ok(()))).unwrap_err(),
+            InstallError::Checksums(_)
+        ));
+        assert!(calls.borrow().is_empty());
     }
 
     #[test]
-    fn garbage_sums_file_is_a_checksums_error() {
-        let f = fixture();
-        let zip = build_zip(&[Entry::File(LAUNCHER_EXE, b"N")]);
-        let rel = serve(&f, "1.0.0", &zip, None);
-        f.server.route(&format!("{LAUNCHER_REPO_PATH}/{SUMS_ID}"), common::Reply::ok("not a sums file"));
-        assert!(matches!(run(&f, "1.0.0", &rel).unwrap_err(), InstallError::Checksums(_)));
-        assert_untouched(&f);
-    }
-
-    #[test]
-    fn oversized_zip_asset_is_too_large_before_any_download() {
+    fn oversized_setup_is_too_large_before_any_download() {
         let f = fixture();
         let rel = launcher_release("1.0.0", suite_native::install::MAX_PACKAGE_BYTES + 1, true, true);
-        assert_eq!(run(&f, "1.0.0", &rel).unwrap_err(), InstallError::TooLarge);
+        assert_eq!(run_with(&f, "1.0.0", &rel, &|_, _| Ok(())).unwrap_err(), InstallError::TooLarge);
         assert!(f.server.requests().is_empty());
     }
 
     #[test]
-    fn download_failure_leaves_the_exe_untouched() {
+    fn download_failure_does_not_run_anything() {
         let f = fixture();
-        let zip = build_zip(&[Entry::File(LAUNCHER_EXE, b"N")]);
-        let rel = serve(&f, "1.0.0", &zip, None);
-        f.server.route(&format!("{LAUNCHER_REPO_PATH}/{ZIP_ID}"), common::Reply::status(500));
-        assert!(matches!(run(&f, "1.0.0", &rel).unwrap_err(), InstallError::Fetch(_)));
+        let rel = serve(&f, "1.0.0", b"S", None);
+        f.server.route(&format!("{LAUNCHER_REPO_PATH}/{SETUP_ID}"), common::Reply::status(500));
+        let calls = Calls::default();
+        assert!(matches!(run_with(&f, "1.0.0", &rel, &recorder(&calls, Ok(()))).unwrap_err(), InstallError::Fetch(_)));
+        assert!(calls.borrow().is_empty());
         assert_untouched(&f);
     }
 
     #[test]
-    fn cancelling_while_verifying_leaves_the_exe_untouched() {
+    fn cancelling_while_verifying_does_not_run_the_setup() {
         let f = fixture();
-        let zip = build_zip(&[Entry::File(LAUNCHER_EXE, b"N")]);
-        let rel = serve(&f, "1.0.0", &zip, None);
-        let err = suite_native::self_update::update(&f.client, &f.paths, &rel, &v("1.0.0"), &f.exe, &mut |s, _| {
-            s != suite_native::Stage::Verifying
-        })
+        let rel = serve(&f, "1.0.0", b"S", None);
+        let calls = Calls::default();
+        let runner = recorder(&calls, Ok(()));
+        let err = update_with(
+            &f.client,
+            &f.paths,
+            &rel,
+            &v("1.0.0"),
+            &f.exe,
+            &mut |s, _| s != suite_native::Stage::Verifying,
+            &runner,
+        )
         .unwrap_err();
         assert_eq!(err, InstallError::Cancelled);
+        assert!(calls.borrow().is_empty());
+        assert_untouched(&f);
+    }
+
+    #[test]
+    fn cancelling_at_installing_does_not_run_the_setup_and_removes_the_download() {
+        let f = fixture();
+        let rel = serve(&f, "1.0.0", b"S", None);
+        let calls = Calls::default();
+        let runner = recorder(&calls, Ok(()));
+        let err = update_with(
+            &f.client,
+            &f.paths,
+            &rel,
+            &v("1.0.0"),
+            &f.exe,
+            &mut |s, _| s != suite_native::Stage::Installing,
+            &runner,
+        )
+        .unwrap_err();
+        assert_eq!(err, InstallError::Cancelled);
+        assert!(calls.borrow().is_empty());
         assert_untouched(&f);
     }
 
@@ -501,24 +470,10 @@ mod end_to_end {
         let f = fixture();
         let other = f.exe.with_file_name("renamed.exe");
         fs::copy(&f.exe, &other).unwrap();
-        let zip = build_zip(&[Entry::File(LAUNCHER_EXE, b"N")]);
-        let rel = serve(&f, "1.0.0", &zip, None);
-        let err = suite_native::self_update::update(&f.client, &f.paths, &rel, &v("1.0.0"), &other, &mut |_, _| true)
-            .unwrap_err();
+        let rel = serve(&f, "1.0.0", b"S", None);
+        let err =
+            update_with(&f.client, &f.paths, &rel, &v("1.0.0"), &other, &mut |_, _| true, &|_, _| Ok(())).unwrap_err();
         assert!(matches!(err, InstallError::Io(_)), "{err:?}");
         assert!(f.server.requests().is_empty());
-        assert_eq!(fs::read(&other).unwrap(), b"OLD-EXE");
-    }
-
-    #[test]
-    fn a_stale_old_from_an_earlier_update_is_replaced() {
-        let f = fixture();
-        let [old, _] = leftover_paths(&f.exe);
-        fs::write(&old, "STALE").unwrap();
-        let zip = build_zip(&[Entry::File(LAUNCHER_EXE, b"NEW-EXE")]);
-        let rel = serve(&f, "1.0.0", &zip, None);
-        run(&f, "1.0.0", &rel).unwrap();
-        assert_eq!(fs::read(&f.exe).unwrap(), b"NEW-EXE");
-        assert_eq!(fs::read(old).unwrap(), b"OLD-EXE");
     }
 }

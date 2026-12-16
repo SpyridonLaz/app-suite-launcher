@@ -3,7 +3,7 @@
 ## Launcher → GitHub Releases of the launcher repo (not set up)
 Plan:
 1. Tag `vX.Y.Z` → Actions builds `app-suite-launcher-X.Y.Z-win-x64-setup.exe` (per-user installer, `installer/launcher.iss`) + the portable `app-suite-launcher-X.Y.Z-win-x64.zip` + `SHA256SUMS.txt` (both) → Release.
-   - Installer: no admin; exe in `%LOCALAPPDATA%\Programs\App Suite Launcher\`, Start-menu shortcut, optional desktop shortcut, entry in Installed apps. Data stays in `%LOCALAPPDATA%\AppSuite\`; uninstall asks before deleting it (silent uninstall keeps it). Never change the `AppId` GUID in the `.iss`.
+   - Installer: per machine (UAC); exe in `%ProgramFiles%\App Suite Launcher\` (folder keeps the old name; product name is Forge Launcher), all-users Start-menu shortcut, optional desktop shortcut, entry in Installed apps. Data stays in `%LOCALAPPDATA%\AppSuite\`; uninstall asks before deleting it (silent uninstall keeps it). Never change the `AppId` GUID in the `.iss`.
    - Icon: `assets/icon/launcher.ico`, drawn by `python assets/icon/make_icon.py` (no dependencies); embedded in the exe by `apps/launcher/build.rs`, window icon from `icon-64.rgba`.
 2. Edit `catalog/apps.json` on main with one `{repo}` row per app (schema 3). Actions signs and publishes `catalog/apps.v3.json` and its signature together on the `catalog` branch. Older launchers retain the last signed v2 snapshot. Each app owns its accent and other metadata in `launcher-entry.json` (see `docs/app-contract.md`). The launcher bundles the repo list for offline use.
    - Before releasing 0.4.0, the workflow must have run once (push or run it by hand) so the `catalog` branch exists; otherwise new launchers fall back to their cached or bundled list with a warning.

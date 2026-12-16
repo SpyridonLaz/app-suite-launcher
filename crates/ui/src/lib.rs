@@ -468,7 +468,7 @@ impl LauncherApp {
             Action::LauncherUpdate => {
                 if let Some(update) = &mut self.launcher_update {
                     update.state = UpdateState::Working(0.0);
-                    self.status_line = format!("Downloading App Suite Launcher {}…", update.version);
+                    self.status_line = format!("Downloading Forge Launcher {}…", update.version);
                     self.backend.send(Command::UpdateLauncher);
                 }
             }
@@ -480,7 +480,7 @@ impl LauncherApp {
             Action::CheckLauncher => {
                 if self.launcher_check != LauncherCheck::Checking {
                     self.launcher_check = LauncherCheck::Checking;
-                    self.status_line = "Checking for a newer App Suite Launcher…".to_owned();
+                    self.status_line = "Checking for a newer Forge Launcher…".to_owned();
                     self.backend.send(Command::CheckLauncher);
                 }
             }
@@ -535,7 +535,7 @@ impl LauncherApp {
                 );
                 if !busy {
                     if was_checking {
-                        self.status_line = format!("App Suite Launcher {version} is available.");
+                        self.status_line = format!("Forge Launcher {version} is available.");
                     }
                     self.launcher_update = Some(LauncherUpdate { version, notes, state: UpdateState::Available });
                 }
@@ -550,7 +550,7 @@ impl LauncherApp {
                 self.launcher_check = LauncherCheck::UpToDate;
                 // A release offered earlier is gone (withdrawn or made a draft): stop offering it.
                 self.drop_offered_update();
-                self.status_line = format!("App Suite Launcher {LAUNCHER_VERSION} is the latest version.");
+                self.status_line = format!("Forge Launcher {LAUNCHER_VERSION} is the latest version.");
             }
             Event::LauncherCheckFailed(error) => {
                 self.status_line = format!("Couldn't check for launcher updates: {error}");
@@ -563,7 +563,7 @@ impl LauncherApp {
             }
             Event::LauncherUpdateReady { version, exe } => {
                 self.status_line =
-                    format!("App Suite Launcher {version} is installed. It starts next time, or restart now.");
+                    format!("Forge Launcher {version} is installed. It starts next time, or restart now.");
                 if let Some(update) = &mut self.launcher_update {
                     update.state = UpdateState::Ready(exe);
                 }
@@ -720,5 +720,6 @@ fn overall_progress(stage: Stage, fraction: f32) -> f32 {
         Stage::Downloading => fraction * 0.85,
         Stage::Verifying => 0.85,
         Stage::Extracting => 0.88 + fraction * 0.12,
+        Stage::Installing => 0.9 + fraction * 0.1,
     }
 }

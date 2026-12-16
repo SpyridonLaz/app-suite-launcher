@@ -36,6 +36,8 @@ pub const TEXT_FAINT: Color32 = ink_alpha(97);
 /// The brand blue for surfaces, and for text and icons.
 pub const ACCENT: Color32 = hex(0x2D81FF);
 pub const ACCENT_INK: Color32 = hex(0x74AAFF);
+/// The launcher icon's blue (`assets/icon/make_icon.py` ACCENT): the F's middle arm in the wordmark.
+pub const LOGO_BLUE: Color32 = hex(0x3B82F6);
 pub const BANNER_BG: Color32 = hex(0x14213A);
 pub const BADGE_UPDATE: Color32 = hex(0xFFC14D);
 pub const BADGE_INSTALLED: Color32 = TEXT_MUTED;

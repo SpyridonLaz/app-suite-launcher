@@ -34,6 +34,8 @@ pub enum Stage {
     Downloading,
     Verifying,
     Extracting,
+    /// The app's own setup is running (UAC prompt, then its progress window).
+    Installing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +58,8 @@ pub enum InstallError {
     BadFolder(String),
     /// The picked folder can't be written to (e.g. Program Files without admin rights).
     NoWriteAccess(String),
+    /// The app's setup or uninstaller couldn't run as administrator, or failed.
+    Elevate(crate::elevate::ElevateError),
     Io(String),
     Cancelled,
 }
@@ -80,6 +84,7 @@ impl fmt::Display for InstallError {
                 "can't write to {dir}. Choose a folder your account can write to (Program Files needs administrator rights)"
             ),
             Self::InUse(e) => write!(f, "couldn't replace the installed copy — close the app and try again ({e})"),
+            Self::Elevate(e) => e.fmt(f),
             Self::Io(e) => write!(f, "disk error: {e}"),
             Self::Cancelled => f.write_str("cancelled"),
         }
@@ -127,6 +132,12 @@ pub fn install_into(
     folder: Option<&Path>,
     progress: &mut dyn FnMut(Stage, f32) -> bool,
 ) -> Result<(), InstallError> {
+    // An app that ships its own setup.exe is installed by running it (UAC), not by unpacking a zip.
+    if let Some(setup) =
+        app.pick_setup(release.assets.iter().map(|a| a.name.as_str())).map_err(InstallError::NoPackage)?
+    {
+        return crate::setup::install_setup(client, paths, app, release, version, &setup, folder, progress);
+    }
     let asset_name =
         app.pick_asset(version, release.assets.iter().map(|a| a.name.as_str())).map_err(InstallError::NoPackage)?;
     let asset = release
@@ -144,6 +155,12 @@ pub fn install_into(
     }
     // A corrupt state file must stop us before anything is swapped in.
     let state = State::load(&paths.state_file()).map_err(io_err)?;
+    // An app installed by its own setup.exe is never overlaid with a zip: the two layouts would mix.
+    if state.setups.contains_key(&app.id) {
+        return Err(InstallError::Io(
+            "this app was installed with its own setup, but this release has none; uninstall it first".to_owned(),
+        ));
+    }
     let location = target_location(paths, &state, &app.id, folder)?;
     let app_dir = match &location {
         Some(base) => base.join(&app.id),
@@ -212,7 +229,7 @@ fn fetch_and_record(
 
 /// The picked folder to record for this install, or `None` to use where the app already is (or
 /// the launcher's `apps\`). A folder equal to `apps\` is not recorded.
-fn target_location(
+pub(crate) fn target_location(
     paths: &Paths,
     state: &State,
     id: &str,
@@ -248,7 +265,7 @@ fn target_location(
         }
     }
     if real.ancestors().any(|dir| dir.join(MARKER).is_file()) {
-        return taken(format!("{} is inside a folder App Suite Launcher installed an app in", folder.display()));
+        return taken(format!("{} is inside a folder Forge Launcher installed an app in", folder.display()));
     }
     Ok(Some(folder.to_path_buf()))
 }
@@ -325,7 +342,7 @@ fn claim_app_dir(app_dir: &Path) -> Result<bool, InstallError> {
         let empty = fs::read_dir(app_dir).map_err(io_err)?.next().is_none();
         if !empty {
             return Err(InstallError::BadFolder(format!(
-                "{} already exists and wasn't made by App Suite Launcher. Choose another folder",
+                "{} already exists and wasn't made by Forge Launcher. Choose another folder",
                 app_dir.display()
             )));
         }
@@ -335,7 +352,7 @@ fn claim_app_dir(app_dir: &Path) -> Result<bool, InstallError> {
         _ => io_err(e),
     };
     fs::create_dir_all(app_dir).map_err(write)?;
-    fs::write(&marker, b"Installed by App Suite Launcher. Uninstall from the launcher.\r\n").map_err(write)?;
+    fs::write(&marker, b"Installed by Forge Launcher. Uninstall from the launcher.\r\n").map_err(write)?;
     Ok(true)
 }
 
@@ -399,6 +416,8 @@ pub fn find_exe(dir: &Path, app: &AppEntry) -> Result<PathBuf, InstallError> {
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")))
+        // Inno Setup's uninstaller sits next to the app's exe.
+        .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with("unins")))
         .collect();
     match (found.len(), &app.exe) {
         (1, _) => Ok(found.remove(0)),

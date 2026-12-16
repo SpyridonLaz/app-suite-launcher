@@ -1,4 +1,4 @@
-# App Suite Launcher
+# Forge Launcher
 
 A native Windows launcher (Rust + egui) that installs, updates, opens and removes the user's own AI-built apps, downloaded from their GitHub Releases. Modelled on ArtCraft Launcher (`storytold/craft-launcher`).
 

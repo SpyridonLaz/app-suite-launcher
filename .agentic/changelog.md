@@ -2,6 +2,9 @@
 
 Newest first. One line per change.
 
+- 2026-12-16 - v0.10.0 (unreleased): renamed to **Forge Launcher** (window, tray, installer name, messages; ids, exe and folders unchanged); FORGE wordmark in the title bar; grid cards: the strip version is always in the app's colour and its tooltip says "Last updated" (the line under the card is gone); "By Publisher" (muted "By", bold name) replaces the badge under the app name; the tagline sits under the icon and name at full width, two lines at most.
+- 2026-12-15 - v0.10.0: installable like normal software. Launcher setup is per machine (UAC, Program Files, migrates the old per-user install); self-update runs the verified new setup. Apps may publish `<id>-<version>-win-x64-setup.exe`: the launcher verifies it, runs it elevated (`/DIR`), records it in `state.setups` and removes it with its own uninstaller. Zip-only apps unchanged. New: `elevate.rs` (runas crate), `setup.rs`, `Stage::Installing`.
+
 - 2026-12-15 - v0.9.0: the round refresh button also checks for a newer launcher every time; the 6 h wait now applies only to automatic refreshes (start-up, sign-in/out).
 - 2026-12-15 - v0.8.0: launcher icon drops the white frame; the F is larger and re-placed on the pixel grid at 16, 24 and 32 px. Grid cards show the publisher badge under the app name. New rule: every non-catalog change bumps the minor version.
 - 2026-12-15 - Moved the publisher badge below each grid icon to give app names more room.

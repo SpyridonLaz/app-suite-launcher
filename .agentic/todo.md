@@ -1,5 +1,7 @@
 # To do
 
+- [ ] Build the 0.10.0 setup with ISCC (not installed locally) and try by hand: UAC prompt, migration from a per-user install, self-update with /RELAUNCH=1, an app setup.exe install/uninstall.
+- [ ] Make GitForge and BitBurrow publish a `-win-x64-setup.exe` (`/launcher-ready`).
 - [x] Place the publisher badge under the app name on grid cards.
 - [x] Move app colours into optional manifest fields and preserve the signed v2 catalog for older clients.
 

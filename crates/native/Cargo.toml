@@ -1,6 +1,6 @@
 [package]
 name = "suite-native"
-description = "Network, install, auth and local state for App Suite Launcher."
+description = "Network, install, auth and local state for Forge Launcher."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -19,6 +19,7 @@ ureq.workspace = true
 zip.workspace = true
 keyring.workspace = true
 getrandom.workspace = true
+runas = "1.2.0"
 
 [lints]
 workspace = true

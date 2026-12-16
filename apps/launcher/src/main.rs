@@ -11,7 +11,9 @@ use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIc
 
 /// 64x64 RGBA from `assets/icon/make_icon.py`; the exe's own icon comes from `build.rs`.
 const WINDOW_ICON: &[u8] = include_bytes!("../../../assets/icon/icon-64.rgba");
-const NAME: &str = "App Suite Launcher";
+const NAME: &str = "Forge Launcher";
+/// Never change: names the folder of the saved UI settings (see `with_app_id` below).
+const STORAGE_ID: &str = "App Suite Launcher";
 
 fn main() -> eframe::Result {
     // One launcher at a time: a second launch shows the running one and exits.
@@ -27,6 +29,9 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(NAME)
+            // eframe keeps the UI settings (view, pins, hidden apps, launch options) in
+            // %APPDATA%\<app id>\data. The id keeps the pre-rename name so they survive the rename.
+            .with_app_id(STORAGE_ID)
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 500.0])
             // The launcher draws its own title bar (view.rs → title_bar), like ArtCraft's.
