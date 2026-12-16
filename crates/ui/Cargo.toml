@@ -1,6 +1,6 @@
 [package]
 name = "suite-ui"
-description = "egui interface of App Suite Launcher."
+description = "egui interface of Forge Launcher."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

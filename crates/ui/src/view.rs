@@ -114,9 +114,7 @@ fn title_bar(root: &mut Ui, app: &LauncherApp, actions: &mut Vec<Action>) {
             let bar = ui.interact(bar_rect, ui.scope_id().with("drag"), Sense::click_and_drag());
             let controls = ui
                 .horizontal_centered(|ui| {
-                    ui.label(
-                        theme::display_text("APP SUITE", 18.0).color(theme::TEXT_STRONG).extra_letter_spacing(1.2),
-                    );
+                    wordmark(ui);
                     ui.add_space(14.0);
                     let (line, _) = ui.allocate_exact_size(vec2(1.0, TITLE_HEIGHT), Sense::hover());
                     ui.painter().vline(line.center().x, line.y_range(), theme::border());
@@ -173,6 +171,47 @@ fn title_bar(root: &mut Ui, app: &LauncherApp, actions: &mut Vec<Action>) {
                 }
             }
         });
+}
+
+/// FORGE: the app icon's F (white stem and top arm, blue middle arm, no tile) at the cap height of
+/// "ORGE", set in the display face like ArtCraft's wordmark sets "RTCRAFT" after its blue A.
+fn wordmark(ui: &mut Ui) {
+    const SIZE: f32 = 18.0;
+    const TRACKING: f32 = 1.2;
+    let job = egui::text::LayoutJob::single_section(
+        "ORGE".to_owned(),
+        egui::TextFormat {
+            font_id: FontId::new(SIZE, theme::display()),
+            extra_letter_spacing: TRACKING,
+            color: theme::TEXT_STRONG,
+            ..Default::default()
+        },
+    );
+    let galley = ui.painter().layout_job(job);
+    // Cap height from the E's ink (flat top and bottom), relative to the galley.
+    let (cap_top, cap_h) = galley
+        .rows
+        .first()
+        .and_then(|row| row.glyphs.iter().find(|g| g.chr == 'E').map(|g| (row.pos.y + g.pos.y, g)))
+        .map_or((SIZE * 0.25, SIZE * 0.7), |(baseline, g)| (baseline + g.uv_rect.offset.y, g.uv_rect.size.y));
+    // The icon's proportions (make_icon.py, large sizes): width 44/56 of the height, stroke 14/56.
+    let h = cap_h.round();
+    let w = (h * 44.0 / 56.0).round();
+    let stroke = (h * 14.0 / 56.0).round().max(2.0);
+    let gap = (SIZE * 0.1).round() + TRACKING;
+    let (rect, _) = ui.allocate_exact_size(vec2(w + gap + galley.size().x, galley.size().y), Sense::hover());
+    let top = (rect.top() + cap_top).round();
+    let left = rect.left().round();
+    let painter = ui.painter();
+    painter.rect_filled(Rect::from_min_size(egui::pos2(left, top), vec2(stroke, h)), 0.0, theme::TEXT_STRONG);
+    painter.rect_filled(Rect::from_min_size(egui::pos2(left, top), vec2(w, stroke)), 0.0, theme::TEXT_STRONG);
+    let mid = (top + (h - stroke) / 2.0).round();
+    painter.rect_filled(
+        Rect::from_min_size(egui::pos2(left, mid), vec2((w * 0.76).round(), stroke)),
+        0.0,
+        theme::LOGO_BLUE,
+    );
+    painter.galley(egui::pos2(left + w + gap, rect.top()), galley, theme::TEXT_STRONG);
 }
 
 /// Minimize / maximize / close: full bar height, fading fill on hover (close turns red).
@@ -296,7 +335,7 @@ fn banner(root: &mut Ui, app: &mut LauncherApp, actions: &mut Vec<Action>) {
             ui.horizontal(|ui| {
                 chip(ui, "Update", theme::ACCENT, Color32::WHITE);
                 let text = match &update.state {
-                    UpdateState::Available => format!("App Suite Launcher {version} is available."),
+                    UpdateState::Available => format!("Forge Launcher {version} is available."),
                     UpdateState::Working(f) => format!("Updating to {version}… {:.0}%", f * 100.0),
                     UpdateState::Ready(_) => {
                         format!("{version} is installed. It starts next time you open the launcher.")
@@ -806,7 +845,7 @@ fn card_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Ac
         Layout::left_to_right(Align::Center),
         clip,
         |ui| {
-            card_version(ui, row, if installed || t > 0.5 { accent } else { theme::TEXT_MUTED });
+            card_version(ui, row, app_colour);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let url = format!("https://github.com/{}", row.app.repo);
                 let hover = next_hover(ui);
@@ -822,13 +861,15 @@ fn card_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Ac
         },
     );
 
-    // Body: icon beside name, publisher badge and tagline; then status and date; actions at the bottom.
+    // Body: icon beside name and "By Publisher"; the tagline under both, full width; then status;
+    // actions at the bottom.
     let body = Rect::from_min_max(
         egui::pos2(rect.left() + CARD_PAD, strip.bottom() + 18.0),
         rect.max - vec2(CARD_PAD, CARD_PAD),
     );
     let name_size = 22.0;
     let tagline_size = 13.5;
+    let meta_size = 13.0;
     in_card(ui, (&row.app.id, "body"), body, Layout::top_down(Align::Min), clip, |ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.horizontal(|ui| {
@@ -841,11 +882,11 @@ fn card_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Ac
             let fill = if installed { app_colour } else { grey(app_colour).lerp_to_gamma(app_colour, t) };
             paint_app_icon(ui, row, icon, fill);
             ui.add_space(6.0);
-            let badge_text = publisher_badge_text(&row.app.publisher);
+            let publisher = publisher_name(&row.app.publisher);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
-                let badge_h = if badge_text.is_some() { 20.0 + 4.0 } else { 0.0 };
-                ui.add_space(((CARD_ICON - name_size * 1.25 - badge_h - tagline_size * 1.3 - 4.0) / 2.0).max(0.0));
+                let by_h = if publisher.is_some() { meta_size * 1.3 + 4.0 } else { 0.0 };
+                ui.add_space(((CARD_ICON - name_size * 1.25 - by_h) / 2.0).max(0.0));
                 ui.add(
                     egui::Label::new(theme::app_name(
                         &row.app.name,
@@ -855,15 +896,37 @@ fn card_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Ac
                     ))
                     .truncate(),
                 );
-                if let Some(text) = &badge_text {
-                    badge(ui, text, theme::ACCENT_INK);
+                if let Some(publisher) = publisher {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(RichText::new("By").size(meta_size).color(theme::TEXT_MUTED));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(publisher).size(meta_size).strong().color(theme::TEXT_STRONG),
+                            )
+                            .truncate(),
+                        );
+                    });
                 }
-                ui.add(
-                    egui::Label::new(RichText::new(&row.app.tagline).size(tagline_size).color(theme::TEXT_MUTED))
-                        .truncate(),
-                );
             });
         });
+        // Under the icon and name, so it can use the card's full width (two lines at most).
+        if !row.app.tagline.is_empty() {
+            ui.add_space(8.0);
+            let mut job = egui::text::LayoutJob::single_section(
+                row.app.tagline.clone(),
+                egui::TextFormat {
+                    font_id: FontId::proportional(tagline_size),
+                    color: theme::TEXT_MUTED,
+                    ..Default::default()
+                },
+            );
+            job.wrap = egui::text::TextWrapping {
+                max_rows: 2,
+                ..egui::text::TextWrapping::wrap_at_width(ui.available_width())
+            };
+            ui.add(egui::Label::new(job));
+        }
         ui.add_space(10.0);
         let status = row.status();
         let pinned = prefs.is_pinned(&row.app.id);
@@ -883,9 +946,6 @@ fn card_inner(ui: &mut Ui, row: &Row, prefs: &LibraryPrefs, actions: &mut Vec<Ac
                     badge(ui, "Hidden", theme::TEXT_MUTED);
                 }
             });
-        }
-        if !row.released.is_empty() {
-            ui.label(RichText::new(format!("Last updated: {}", row.released)).size(12.0).color(theme::TEXT_FAINT));
         }
         if let Some(note) = &row.note {
             ui.add(egui::Label::new(RichText::new(note).size(12.0).color(theme::TEXT_MUTED)).truncate());
@@ -921,33 +981,34 @@ fn grey(colour: Color32) -> Color32 {
     Color32::from_gray(l)
 }
 
-/// The strip's version: `V0.1.0`, `0.1.0 → 0.2.0` when there's an update (only the new one in
-/// colour), `V0.2.0` for the release Install would fetch.
+/// The strip's version, in the app's colour: `V0.1.0`, `0.1.0 → 0.2.0` when there's an update (only
+/// the new one in colour), `V0.2.0` for the release Install would fetch. Hovering it shows when that
+/// release was published.
 fn card_version(ui: &mut Ui, row: &Row, accent: Color32) {
-    let label = |ui: &mut Ui, text: String, colour: Color32| ui.label(caps(&text, theme::HUD_SIZE).color(colour));
+    let label = |ui: &mut Ui, text: String, colour: Color32| {
+        ui.add(egui::Label::new(caps(&text, theme::HUD_SIZE).color(colour)).selectable(false).sense(Sense::hover()))
+    };
     ui.spacing_mut().item_spacing.x = 0.0;
-    match (&row.installed, &row.latest) {
+    let version = match (&row.installed, &row.latest) {
         (Some(i), Some(l)) if l > i => {
-            label(ui, format!("{i} → "), theme::TEXT_MUTED);
-            label(ui, l.to_string(), accent);
+            let old = label(ui, format!("{i} → "), theme::TEXT_MUTED);
+            old.union(label(ui, l.to_string(), accent))
         }
-        (Some(i), _) | (None, Some(i)) => {
-            label(ui, format!("v{i}"), accent);
-        }
-        (None, None) => {
-            label(ui, "—".to_owned(), theme::TEXT_MUTED);
-        }
+        (Some(i), _) | (None, Some(i)) => label(ui, format!("v{i}"), accent),
+        (None, None) => label(ui, "—".to_owned(), theme::TEXT_MUTED),
+    };
+    if !row.released.is_empty() {
+        version.on_hover_text(format!("Last updated: {}", row.released));
     }
     ui.spacing_mut().item_spacing.x = 8.0;
 }
 
-/// "by Publisher", or nothing for no publisher.
-fn publisher_badge_text(publisher: &str) -> Option<String> {
+/// The publisher's name, or nothing for no publisher.
+fn publisher_name(publisher: &str) -> Option<&str> {
     let publisher = publisher.trim();
-    (!publisher.is_empty()).then(|| format!("by {publisher}"))
+    (!publisher.is_empty()).then_some(publisher)
 }
 
-/// The open dialog, if any: release notes, uninstall confirmation, or launch options.
 fn dialogs(ctx: &egui::Context, app: &mut LauncherApp, actions: &mut Vec<Action>) {
     let Some(dialog) = app.dialog.clone() else { return };
     let name = |id: &str| app.rows.iter().find(|r| r.app.id == id).map(|r| r.app.name.clone());
@@ -976,8 +1037,8 @@ fn dialogs(ctx: &egui::Context, app: &mut LauncherApp, actions: &mut Vec<Action>
                     )
                 }
                 None => match &app.launcher_update {
-                    Some(u) => ("App Suite Launcher".to_owned(), u.version.to_string(), u.notes.clone()),
-                    None => ("App Suite Launcher".to_owned(), String::new(), String::new()),
+                    Some(u) => ("Forge Launcher".to_owned(), u.version.to_string(), u.notes.clone()),
+                    None => ("Forge Launcher".to_owned(), String::new(), String::new()),
                 },
             };
             window(format!("Release notes — {title} {version}")).open(&mut keep_open).show(ctx, |ui| {
@@ -1088,8 +1149,7 @@ fn dialogs(ctx: &egui::Context, app: &mut LauncherApp, actions: &mut Vec<Action>
             window("Settings".to_owned()).open(&mut keep_open).show(ctx, |ui| {
                 ui.set_width(460.0);
                 ui.label(
-                    caps(&format!("App Suite Launcher {}", suite_native::LAUNCHER_VERSION), 11.0)
-                        .color(theme::TEXT_MUTED),
+                    caps(&format!("Forge Launcher {}", suite_native::LAUNCHER_VERSION), 11.0).color(theme::TEXT_MUTED),
                 );
                 ui.add_space(10.0);
                 Frame::new().stroke(theme::border()).inner_margin(Margin::same(14)).show(ui, |ui| {

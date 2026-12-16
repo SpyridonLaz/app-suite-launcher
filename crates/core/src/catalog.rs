@@ -32,6 +32,9 @@ pub const SCHEMA_VERSION: u32 = 3;
 /// Name ending that marks a release asset as the app's Windows package, when the manifest gives no
 /// `asset_pattern`.
 pub const WINDOWS_PACKAGE_SUFFIX: &str = "-win-x64.zip";
+/// Name ending of an app's installer (Inno Setup). When a release has one, the launcher runs it
+/// (with a UAC prompt) instead of unpacking the zip.
+pub const WINDOWS_SETUP_SUFFIX: &str = "-win-x64-setup.exe";
 /// The manifest file an app keeps at the root of its repo.
 pub const MANIFEST_PATH: &str = "launcher-entry.json";
 /// Largest `launcher-entry.json` accepted.
@@ -190,6 +193,21 @@ impl AppEntry {
             self.website = homepage.filter(|h| !h.trim().is_empty()).and_then(|h| check_website(h.trim()).ok());
         }
         self
+    }
+
+    /// The release's installer (`*-win-x64-setup.exe`) among `names`: `Ok(None)` when it has none,
+    /// an error when it has several (the launcher can't tell which one is the app's).
+    pub fn pick_setup<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Result<Option<String>, AssetIssue> {
+        let mut found: Vec<String> = names
+            .into_iter()
+            .filter(|n| n.to_ascii_lowercase().ends_with(WINDOWS_SETUP_SUFFIX))
+            .map(str::to_owned)
+            .collect();
+        match found.len() {
+            0 => Ok(None),
+            1 => Ok(Some(found.remove(0))),
+            _ => Err(AssetIssue::Ambiguous(found)),
+        }
     }
 
     /// The release asset that is this app's package for `version`, among `names`.

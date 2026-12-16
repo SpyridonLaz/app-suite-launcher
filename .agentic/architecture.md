@@ -7,7 +7,7 @@ launcher repo (private now)                       each app repo (private now)
   Releases: launcher self-update zip   │                      SHA256SUMS.txt
                                         │  GitHub API, Bearer token (device flow)
                      ┌──────────────────┴──────────────────┐
-                     │  App Suite Launcher (Rust + egui)    │
+                     │  Forge Launcher (Rust + egui)        │
                      │  catalog → releases → queue → install │
                      └──────────────────┬──────────────────┘
                                         ▼

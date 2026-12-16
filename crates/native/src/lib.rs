@@ -6,11 +6,13 @@ pub mod app_meta;
 pub mod auth;
 pub mod backend;
 pub mod catalog;
+pub mod elevate;
 pub mod github;
 pub mod install;
 pub mod launch;
 pub mod paths;
 pub mod self_update;
+pub mod setup;
 pub mod shell;
 pub mod state;
 

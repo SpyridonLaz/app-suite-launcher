@@ -606,17 +606,28 @@ fn run_job(inner: &Inner, job: Job) {
                 }
             }
         }
-        Job::Uninstall(id) => match install::uninstall_keeping(&inner.paths, &id) {
+        Job::Uninstall(id) => match uninstall_app(&inner.paths, &id) {
             Ok(None) => inner.emit(Event::Uninstalled { id }),
             Ok(Some(kept)) => {
                 inner.emit(Event::Uninstalled { id });
                 inner.emit(Event::Message(format!(
-                    "Removed from the launcher. Its files in {} weren't made by App Suite Launcher, so they were kept.",
+                    "Removed from the launcher. Its files in {} weren't made by Forge Launcher, so they were kept.",
                     kept.display()
                 )));
             }
             Err(e) => inner.emit(Event::Message(format!("Couldn't uninstall: {e}"))),
         },
+    }
+}
+
+/// Setup-installed apps go through their own uninstaller (UAC); zip installs are deleted directly.
+fn uninstall_app(paths: &Paths, id: &str) -> Result<Option<PathBuf>, InstallError> {
+    let by_setup =
+        State::load(&paths.state_file()).map_err(|e| InstallError::Io(e.to_string()))?.setups.contains_key(id);
+    if by_setup {
+        crate::setup::uninstall_setup(paths, id).map(|()| None)
+    } else {
+        install::uninstall_keeping(paths, id)
     }
 }
 
@@ -724,5 +735,5 @@ fn update_launcher(inner: &Inner) -> Result<(Version, PathBuf), String> {
         true
     })
     .map_err(|e| e.to_string())?;
-    Ok((version, exe))
+    Ok((version, self_update::installed_exe(&exe)))
 }

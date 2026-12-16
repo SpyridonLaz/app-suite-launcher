@@ -45,7 +45,7 @@ jobs:
           Copy-Item crates/ui/assets/fonts/OFL-*.txt "$stage/licenses"
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/$zip"
           Remove-Item -Recurse -Force $stage
-          # Per-user installer (installer/launcher.iss). Inno Setup 6 is on most Windows runner images;
+          # Per-machine installer (installer/launcher.iss). Inno Setup 6 is on most Windows runner images;
           # install it when it isn't.
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }

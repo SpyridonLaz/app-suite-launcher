@@ -1,6 +1,6 @@
 [package]
 name = "suite-core"
-description = "Catalog, versions and checksums for App Suite Launcher. No I/O, no UI."
+description = "Catalog, versions and checksums for Forge Launcher. No I/O, no UI."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,4 +1,4 @@
-# App contract — what an app must publish to appear in App Suite Launcher
+# App contract — what an app must publish to appear in Forge Launcher
 
 The single definition of "launcher-ready". The launcher's code enforces it (`crates/core`: `catalog.rs`, `checksums.rs`, `version.rs`; `crates/native`: `app_meta.rs`); the `/launcher-ready` skill prepares apps to meet it. Change this file together with that code.
 
@@ -9,12 +9,13 @@ It doesn't matter how the app was made (Claude, ChatGPT/Codex, by hand) or in wh
 |---|---|
 | Tag | SemVer, optional `v`: `v1.4.0`, `v1.5.0-beta.1`. Tags that aren't SemVer are ignored. A pre-release is offered (with a PREVIEW badge) only while the app has no installable stable release. No leading zeros and no build metadata (`+build`): it doesn't count towards "newer" and GitHub may rename `+` in asset names. |
 | File names in the package | Printable ASCII only, no top-level name starting with `@` (Windows' `tar` can't store other names reliably). The `exe` path must match the real file's casing. |
-| Package asset | Exactly one asset whose name ends in `-win-x64.zip` (e.g. `my-app-1.4.0-win-x64.zip`), unless `launcher-entry.json` sets `asset_pattern`. With none, or several and no pattern, the release can't be installed and the launcher says why. |
+| Installer asset (preferred) | An asset ending in `-win-x64-setup.exe` (Inno Setup; e.g. `my-app-1.4.0-win-x64-setup.exe`), listed in `SHA256SUMS.txt`. When the release has one, the launcher runs it as administrator (UAC prompt) and ignores the zip. It must: use `DefaultDirName={autopf}\<id>` (the launcher passes `/DIR=` with the folder it chose, `%ProgramFiles%\<id>` unless the user picked one), install the app's exe (`exe` in `launcher-entry.json`, else the only `.exe`) directly in that folder, keep the default uninstaller `unins000.exe` there, install and uninstall silently with `/SILENT /NORESTART /SP- /SUPPRESSMSGBOXES`, and upgrade in place over an older version (same `AppId`). Several setup assets make the release uninstallable. |
+| Package asset (zip) | Exactly one asset whose name ends in `-win-x64.zip` (e.g. `my-app-1.4.0-win-x64.zip`), unless `launcher-entry.json` sets `asset_pattern`. With none, or several and no pattern, the release can't be installed and the launcher says why. |
 | Checksums asset | `SHA256SUMS.txt`, `sha256sum` format: `<64 lowercase hex><two spaces><asset name>` per line. Must list the package. Any malformed line rejects the file. |
 | Release body | Markdown release notes; shown as "What's new". |
 | Repo visibility | Private repos work for users whose GitHub account can read them; public repos for everyone. |
 
-## 2. Package (the zip)
+## 2. Package (the zip; only needed when there is no setup.exe)
 | Rule | Why |
 |---|---|
 | Portable: runs from any folder after unzipping, without an installer, admin rights, or anything outside the zip except the OS (and WebView2 for web-view apps — present on Windows 11). | The launcher just extracts it to `%LOCALAPPDATA%\AppSuite\apps\<id>\<version>\`. |

@@ -1,6 +1,6 @@
 [package]
 name = "app-suite-launcher"
-description = "App Suite Launcher: install, update and open your apps."
+description = "Forge Launcher: install, update and open your apps."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
