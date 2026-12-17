@@ -25,6 +25,6 @@
 - [x] `crates/native`: device-flow sign-in + keyring, Releases with ETag cache, download → verify → extract → state.json (2026-12-13)
 - [x] UI wired to the backend, mock removed (2026-12-13)
 - [x] Launcher self-update in place (rename running exe, restart) — v0.3.0
-- [ ] Start-menu shortcuts on install
+- [x] Start-menu shortcuts on install (0.11.0, `shortcuts.rs`)
 - [ ] Pre-release opt-in setting
 - [ ] App-repo release workflow template (zip + SHA256SUMS.txt) to copy into each app

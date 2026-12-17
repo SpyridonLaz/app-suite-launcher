@@ -34,7 +34,7 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher=SpyridonLaz
-AppPublisherURL=https://github.com/SpyridonLaz/app-suite-launcher
+AppPublisherURL=https://github.com/SpyridonLaz/forge-launcher
 VersionInfoVersion={#AppNumVersion}
 PrivilegesRequired=admin
 DefaultDirName={autopf}\{#InstallFolder}
@@ -80,6 +80,9 @@ Type: files; Name: "{commondesktop}\App Suite Launcher.lnk"
 ; Leftovers of the older in-place self-update (crates/native/src/self_update.rs).
 Type: files; Name: "{app}\{#AppExe}.old"
 Type: files; Name: "{app}\{#AppExe}.new"
+; A Start menu shortcut the launcher made for itself when it ran without this installer's
+; (crates/native/src/shortcuts.rs). The user's own Start menu: the one who runs the uninstaller.
+Type: files; Name: "{userprograms}\{#AppName}.lnk"
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Open {#AppName}"; Flags: nowait postinstall skipifsilent
@@ -145,5 +148,9 @@ begin
             '(Apps that came with their own installer stay; remove those in Windows'' installed apps.)' + #13#10#13#10 +
             DataDir + #13#10#13#10 + 'Choose No to keep them for a later reinstall.',
             mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+  begin
     DelTree(DataDir, True, True, True);
+    // The Start menu shortcuts of the apps just deleted (crates/native/src/shortcuts.rs).
+    DelTree(ExpandConstant('{userprograms}\Forge Apps'), True, True, True);
+  end;
 end;

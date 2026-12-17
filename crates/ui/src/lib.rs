@@ -22,7 +22,7 @@ use crate::model::{AppIcon, LibraryPrefs, Row};
 use crate::queue::{Cancelled, InstallQueue};
 
 const STORAGE_KEY: &str = "app-suite-launcher.ui";
-pub(crate) const LAUNCHER_RELEASES: &str = "https://github.com/SpyridonLaz/app-suite-launcher/releases/latest";
+pub(crate) const LAUNCHER_RELEASES: &str = "https://github.com/SpyridonLaz/forge-launcher/releases/latest";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ViewMode {

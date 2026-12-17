@@ -14,13 +14,14 @@ pub mod paths;
 pub mod self_update;
 pub mod setup;
 pub mod shell;
+pub mod shortcuts;
 pub mod state;
 
 pub use backend::{Backend, Command, Event, ReleaseInfo, RepoProblem, Stage, newest_launcher_release};
 pub use paths::Paths;
 
 /// The launcher's own repository: home of the catalog and of the launcher's releases.
-pub const LAUNCHER_REPO: &str = "SpyridonLaz/app-suite-launcher";
+pub const LAUNCHER_REPO: &str = "SpyridonLaz/forge-launcher";
 /// Branch the catalog is read from: CI publishes the signed list and its signature there together
 /// (`.github/workflows/sign-catalog.yml`); `catalog/apps.json` on main is the source.
 pub const CATALOG_BRANCH: &str = "catalog";

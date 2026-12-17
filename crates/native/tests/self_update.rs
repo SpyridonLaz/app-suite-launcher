@@ -174,7 +174,7 @@ fn installed_exe_falls_back_to_the_given_exe_when_nothing_is_installed() {
 
 // ---- update_with ----
 
-const LAUNCHER_REPO_PATH: &str = "/repos/SpyridonLaz/app-suite-launcher/releases/assets";
+const LAUNCHER_REPO_PATH: &str = "/repos/SpyridonLaz/forge-launcher/releases/assets";
 const SETUP_ID: u64 = 21;
 const SUMS_ID: u64 = 22;
 

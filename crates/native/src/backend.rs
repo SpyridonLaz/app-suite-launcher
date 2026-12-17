@@ -22,7 +22,7 @@ pub use crate::install::Stage;
 use crate::install::{self, InstallError, SUMS_ASSET};
 use crate::paths::Paths;
 use crate::state::State;
-use crate::{CATALOG_BRANCH, LAUNCHER_REPO, auth, launch, self_update};
+use crate::{CATALOG_BRANCH, LAUNCHER_REPO, auth, launch, self_update, shortcuts};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -388,6 +388,13 @@ fn refresh(inner: &Inner) {
         a.clone_from(&apps);
     }
     inner.emit(Event::Library { apps, installed: inner.installed(), catalog_warning: warning });
+    // Start menu entries for what is installed (and the launcher itself); best effort, quietly.
+    let _ = shortcuts::sync(&inner.paths, &inner.apps.lock().map(|a| a.clone()).unwrap_or_default());
+    if let Ok(exe) = std::env::current_exe()
+        && self_update::refuse_reason(&exe).is_none()
+    {
+        let _ = shortcuts::ensure_launcher(&inner.paths, &exe);
+    }
     for resolved in known {
         if resolved.icon.is_some() {
             inner.emit(Event::AppInfo { app: Box::new(resolved.app), icon: resolved.icon });
@@ -599,7 +606,10 @@ fn run_job(inner: &Inner, job: Job) {
         Job::Install { id, version, folder } => {
             let result = install_version(inner, &id, &version, folder.as_deref());
             match result {
-                Ok(()) => inner.emit(Event::Installed { id, version }),
+                Ok(()) => {
+                    inner.emit(Event::Installed { id, version });
+                    sync_shortcuts(inner);
+                }
                 Err(e) => {
                     let cancelled = e == InstallError::Cancelled;
                     inner.emit(Event::InstallFailed { id, error: e.to_string(), cancelled });
@@ -607,9 +617,13 @@ fn run_job(inner: &Inner, job: Job) {
             }
         }
         Job::Uninstall(id) => match uninstall_app(&inner.paths, &id) {
-            Ok(None) => inner.emit(Event::Uninstalled { id }),
+            Ok(None) => {
+                inner.emit(Event::Uninstalled { id });
+                sync_shortcuts(inner);
+            }
             Ok(Some(kept)) => {
                 inner.emit(Event::Uninstalled { id });
+                sync_shortcuts(inner);
                 inner.emit(Event::Message(format!(
                     "Removed from the launcher. Its files in {} weren't made by Forge Launcher, so they were kept.",
                     kept.display()
@@ -617,6 +631,14 @@ fn run_job(inner: &Inner, job: Job) {
             }
             Err(e) => inner.emit(Event::Message(format!("Couldn't uninstall: {e}"))),
         },
+    }
+}
+
+/// Updates the Start menu shortcuts after an install or uninstall; a failure is only reported.
+fn sync_shortcuts(inner: &Inner) {
+    let apps = inner.apps.lock().map(|a| a.clone()).unwrap_or_default();
+    if let Err(e) = shortcuts::sync(&inner.paths, &apps) {
+        inner.emit(Event::Message(format!("Couldn't update the Start menu shortcut: {e}")));
     }
 }
 
